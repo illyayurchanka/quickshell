@@ -114,6 +114,9 @@ Scope {
                             Loader {
                                 id: loader
                                 anchors.fill: parent
+                                // kept while fading out, dropped once invisible
+                                active: view.current || view.visible
+                                source: Qt.resolvedUrl("../dashboard/" + stage.views[view.modelData])
                                 // the panel is the glass: the views go without their own
                                 onLoaded: { item.bare = true; item.closable = true; }
                             }

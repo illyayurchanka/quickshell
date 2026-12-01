@@ -672,49 +672,6 @@ Item {
                         spacing: 8
 
 
-                        // [6] power profiles
-                        SubHeading { text: "PWR.PROFILE" }
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: 6
-                            Repeater {
-                                model: [
-                                    { p: PowerProfile.PowerSaver,  label: "ECO" },
-                                    { p: PowerProfile.Balanced,    label: "BAL" },
-                                    { p: PowerProfile.Performance, label: "OVR" },
-                                ]
-                                delegate: Rectangle {
-                                    id: prof
-                                    required property var modelData
-                                    readonly property bool current: PowerProfiles.profile === modelData.p
-                                    readonly property bool usable: modelData.p !== PowerProfile.Performance
-                                                                   || PowerProfiles.hasPerformanceProfile
-                                    Layout.fillWidth: true
-                                    implicitHeight: 34
-                                    radius: Theme.radius
-                                    opacity: usable ? 1 : 0.35
-                                    color: current ? Qt.alpha(Theme.accent, 0.12) : (profMouse.containsMouse ? Qt.alpha(Theme.accent, 0.07) : Theme.cyberInner)
-                                    border.width: 1
-                                    border.color: current ? Qt.alpha(Theme.accent, 0.7) : Theme.cyberLine
-                                    Label {
-                                        anchors.centerIn: parent
-                                        text: prof.modelData.label
-                                        color: prof.current ? Theme.accent : Theme.fg
-                                        font.bold: true
-                                        font.letterSpacing: 2
-                                    }
-                                    MouseArea {
-                                        id: profMouse
-                                        anchors.fill: parent
-                                        hoverEnabled: true
-                                        enabled: prof.usable
-                                        cursorShape: Qt.PointingHandCursor
-                                        onClicked: PowerProfiles.profile = prof.modelData.p
-                                    }
-                                }
-                            }
-                        }
-                        Item { implicitHeight: 2 }
                     }
 
                     Item { implicitWidth: 1; Layout.fillHeight: true }   // column gap (no divider line)
@@ -812,7 +769,40 @@ Item {
                                 }
                             }
                         }
-                        // [11] battery stats (moved from the header)
+                        // [11] battery stats + power profiles as plain text
+                        RowLayout {
+                            Layout.alignment: Qt.AlignHCenter
+                            Layout.topMargin: 6
+                            spacing: 12
+                            Caption { text: "PWR"; opacity: 0.6 }
+                            Repeater {
+                                model: [
+                                    { p: PowerProfile.PowerSaver,  label: "ECO" },
+                                    { p: PowerProfile.Balanced,    label: "BAL" },
+                                    { p: PowerProfile.Performance, label: "OVR" },
+                                ]
+                                delegate: Label {
+                                    id: prof
+                                    required property var modelData
+                                    readonly property bool current: PowerProfiles.profile === modelData.p
+                                    readonly property bool usable: modelData.p !== PowerProfile.Performance
+                                                                   || PowerProfiles.hasPerformanceProfile
+                                    text: prof.modelData.label
+                                    color: prof.current ? Theme.accent : Theme.fgDim
+                                    font.bold: prof.current
+                                    font.letterSpacing: 2
+                                    font.pixelSize: Theme.fontSize - 2
+                                    opacity: prof.usable ? 1 : 0.35
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        enabled: prof.usable
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: PowerProfiles.profile = prof.modelData.p
+                                    }
+                                }
+                            }
+                        }
                         GridLayout {
                             Layout.topMargin: 6
                             Layout.alignment: Qt.AlignHCenter
