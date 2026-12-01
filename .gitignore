@@ -1,0 +1,8 @@
+# secrets (tokens read at runtime)
+*-token
+gmail.json
+# editor / tool leftovers
+*.bak
+*.bak-*
+*.bak[0-9]*
+__pycache__/
