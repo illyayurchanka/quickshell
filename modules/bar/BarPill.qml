@@ -1,13 +1,15 @@
 import QtQuick
 import QtQuick.Layouts
 import Quickshell
+import Quickshell.Io
 import Quickshell.Services.UPower
 import qs.common
 
 // The bar's glass pill (used by Bar.qml; also loaded standalone by the dev test window).
 // Resting state is just the Framework gear. Clicking the gear spins it and slides the pill
 // open to the right:
-//   [ gear | date + time (widgets workspace) | battery % (below 40%) | control panel ]
+//   [ gear | date + time | cpu | ram | battery % (below 40%) | control panel ]
+// Unfolds to a fixed width; the cpu / ram segments stretch to fill whatever is left.
 // A second gear click collapses it; it also collapses by itself after ~6s without hover,
 // but stays open while the control panel or the widgets workspace is shown.
 // Battery below 40% is always flagged by a tinted dot on the gear.
@@ -28,6 +30,13 @@ Item {
     // stays visible while the width is still animating closed, so it slides back to the
     // gear first and only then fades out
     readonly property bool collapsing: width > collapsedWidth + 0.5
+
+    // cpu / ram usage, read from /proc only while the pill is open (same math as DashStats)
+    property real cpu: 0            // 0..1
+    property var lastCpu: null      // [idle, total]
+    property real memPct: 0         // 0..1
+    readonly property bool cpuHot: cpu > 0.85
+    readonly property bool ramHot: memPct > 0.85
     readonly property bool shown: expanded || collapsing || near || pillHover.hovered || (hasBattery && batPct < 15)
     opacity: shown ? 1 : 0
     Behavior on opacity { NumberAnimation { duration: shown ? 140 : 260; easing.type: Easing.OutCubic } }
@@ -54,6 +63,37 @@ Item {
             const want = action === "toggle" ? !bar.expanded : action === "open"
             if (want) { bar.open = true; gestureHold.restart() }
             else { gestureHold.stop(); bar.open = false }
+        }
+    }
+
+    Timer {
+        interval: 2000
+        repeat: true
+        running: bar.expanded
+        triggeredOnStart: true
+        onTriggered: { statFile.reload(); memFile.reload() }
+    }
+    FileView {
+        id: statFile
+        path: "/proc/stat"
+        onLoaded: {
+            const f = text().split("\n")[0].trim().split(/\s+/).slice(1).map(Number);
+            const idle = f[3] + (f[4] || 0);
+            const total = f.reduce((a, b) => a + b, 0);
+            if (bar.lastCpu) {
+                const dt = total - bar.lastCpu[1];
+                bar.cpu = dt > 0 ? Math.max(0, Math.min(1, 1 - (idle - bar.lastCpu[0]) / dt)) : 0;
+            }
+            bar.lastCpu = [idle, total];
+        }
+    }
+    FileView {
+        id: memFile
+        path: "/proc/meminfo"
+        onLoaded: {
+            const get = k => Number((text().match(new RegExp("^" + k + ":\\s+(\\d+)", "m")) ?? [0, 0])[1]);
+            const total = get("MemTotal");
+            bar.memPct = total ? (total - get("MemAvailable")) / total : 0;
         }
     }
 
@@ -106,7 +146,7 @@ Item {
 
     height: bar.pillHeight
     readonly property real collapsedWidth: gearSeg.implicitWidth + 2 * bar.inset
-    readonly property real expandedWidth: segments.implicitWidth + 2 * bar.inset
+    readonly property int expandedWidth: 300
     width: bar.expanded ? expandedWidth : collapsedWidth
     Behavior on width { NumberAnimation { duration: 460; easing.type: Easing.OutCubic } }
 
@@ -127,6 +167,7 @@ Item {
         RowLayout {
             id: segments
             x: bar.inset
+            width: parent.width - 2 * bar.inset
             anchors.verticalCenter: parent.verticalCenter
             spacing: 2
 
@@ -191,6 +232,42 @@ Item {
                         color: Theme.fg
                         font.family: Theme.font
                         font.pixelSize: Theme.fontSize
+                        font.bold: true
+                    }
+                }
+
+                // cpu / ram usage: stretches to fill the unfolded pill
+                Segment {
+                    Layout.fillWidth: true
+                    interactive: false
+                    Text {
+                        text: Icons.chip
+                        color: bar.cpuHot ? bar.batTint : Theme.fgDim
+                        font.family: Theme.iconFont
+                        font.pixelSize: Theme.fontSize
+                    }
+                    Text {
+                        text: Math.round(bar.cpu * 100) + "%"
+                        color: bar.cpuHot ? bar.batTint : Theme.fg
+                        font.family: Theme.font
+                        font.pixelSize: Theme.fontSize - 1
+                        font.bold: true
+                    }
+                }
+                Segment {
+                    Layout.fillWidth: true
+                    interactive: false
+                    Text {
+                        text: Icons.memory
+                        color: bar.ramHot ? bar.batTint : Theme.fgDim
+                        font.family: Theme.iconFont
+                        font.pixelSize: Theme.fontSize
+                    }
+                    Text {
+                        text: Math.round(bar.memPct * 100) + "%"
+                        color: bar.ramHot ? bar.batTint : Theme.fg
+                        font.family: Theme.font
+                        font.pixelSize: Theme.fontSize - 1
                         font.bold: true
                     }
                 }
