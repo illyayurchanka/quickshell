@@ -25,7 +25,10 @@ Item {
     readonly property bool pinned: Globals.settingsOpen || Globals.dashboardOpen
     readonly property bool expanded: open || pinned
     property bool near: false               // pointer in Bar.qml's corner hover zone
-    readonly property bool shown: expanded || near || pillHover.hovered || (hasBattery && batPct < 15)
+    // stays visible while the width is still animating closed, so it slides back to the
+    // gear first and only then fades out
+    readonly property bool collapsing: width > collapsedWidth + 0.5
+    readonly property bool shown: expanded || collapsing || near || pillHover.hovered || (hasBattery && batPct < 15)
     opacity: shown ? 1 : 0
     Behavior on opacity { NumberAnimation { duration: shown ? 140 : 260; easing.type: Easing.OutCubic } }
     // after the panel / widgets close, linger open and auto-collapse like a click-open
