@@ -1,0 +1,144 @@
+#!/usr/bin/python3 -IS
+"""List running Claude Code sessions for the Quickshell "Agents" card (read-only).
+
+    qs-agents              JSON list of live sessions, busy first
+    qs-agents --window PID pid of the Hyprland client (terminal) that hosts PID, or nothing
+
+Reads ~/.claude/sessions/<pid>.json (Claude Code's live-session registry) and only stats
+background-subagent output files under /tmp/claude-<uid>/<cwd-slug>/<sessionId>/tasks;
+it never opens transcripts and never writes or signals anything.
+"""
+import json
+import os
+import sys
+import time
+
+HOME = os.path.expanduser("~")
+SESSIONS = os.path.join(HOME, ".claude", "sessions")
+TMP = f"/tmp/claude-{os.getuid()}"
+ACTIVE_SECS = 20  # a subagent whose transcript changed this recently counts as working
+ORDER = {"busy": 0, "idle": 2}  # anything else (waiting, ...) sorts in between
+
+
+def proc_stat(pid):
+    """(ppid, starttime) from /proc/<pid>/stat, or None if the process is gone."""
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            data = f.read()
+    except OSError:
+        return None
+    # comm may contain spaces/parens: split after the last ')'
+    fields = data[data.rfind(")") + 2:].split()
+    return int(fields[1]), fields[19]
+
+
+def tasks_dir(cwd, session_id):
+    slug = "".join(c if c.isascii() and c.isalnum() else "-" for c in cwd)
+    d = os.path.join(TMP, slug, session_id, "tasks")
+    if os.path.isdir(d):
+        return d
+    try:  # slug rule guessed wrong: look the session up under any project dir
+        for e in os.scandir(TMP):
+            d = os.path.join(e.path, session_id, "tasks")
+            if os.path.isdir(d):
+                return d
+    except OSError:
+        pass
+    return None
+
+
+def active_subagents(cwd, session_id, now):
+    d = tasks_dir(cwd, session_id)
+    if not d:
+        return 0
+    n = 0
+    try:
+        entries = list(os.scandir(d))
+    except OSError:
+        return 0
+    for e in entries:
+        # subagent outputs are symlinks to .../subagents/agent-<id>.jsonl; plain files
+        # here are background shell commands, which we don't count
+        if not e.name.endswith(".output") or not e.is_symlink():
+            continue
+        try:
+            if "/subagents/" not in os.readlink(e.path):
+                continue
+            if now - os.stat(e.path).st_mtime < ACTIVE_SECS:  # follows the link: stat only
+                n += 1
+        except OSError:
+            pass
+    return n
+
+
+def sessions():
+    now = time.time()
+    out = []
+    try:
+        files = [e for e in os.scandir(SESSIONS) if e.name.endswith(".json")]
+    except OSError:
+        return out
+    for e in files:
+        try:
+            with open(e.path) as f:
+                s = json.load(f)
+            pid = int(s["pid"])
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        st = proc_stat(pid)
+        if st is None:
+            continue
+        # guard against pid reuse when the registry records the process start time
+        if s.get("procStart") and str(s["procStart"]) != st[1]:
+            continue
+        cwd = s.get("cwd") or ""
+        sid = s.get("sessionId") or ""
+        since_ms = s.get("statusUpdatedAt") or s.get("updatedAt") or s.get("startedAt") or 0
+        disp = cwd
+        if cwd == HOME or cwd.startswith(HOME + "/"):
+            disp = "~" + cwd[len(HOME):]
+        out.append({
+            "name": s.get("name") or os.path.basename(cwd) or sid[:8],
+            "sessionId": sid,
+            "pid": pid,
+            "cwd": disp,
+            "kind": s.get("kind") or "",
+            "entrypoint": s.get("entrypoint") or "",
+            "state": s.get("status") or "unknown",
+            "since": round(since_ms / 1000),
+            "subagentsActive": active_subagents(cwd, sid, now) if sid and cwd else 0,
+        })
+    out.sort(key=lambda a: (ORDER.get(a["state"], 1), -a["since"]))
+    return out
+
+
+def window_pid(pid):
+    """Walk up parent pids until one owns a Hyprland client; print that pid."""
+    import subprocess
+
+    try:
+        clients = json.loads(subprocess.run(["hyprctl", "clients", "-j"], capture_output=True,
+                                            text=True, timeout=2).stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    owners = {c.get("pid") for c in clients if c.get("mapped", True)}
+    seen = set()
+    while pid > 1 and pid not in seen:
+        if pid in owners:
+            return pid
+        seen.add(pid)
+        st = proc_stat(pid)
+        if st is None:
+            return None
+        pid = st[0]
+    return None
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--window":
+        w = window_pid(int(sys.argv[2]))
+        if w:
+            print(w)
+    else:
+        json.dump(sessions(), sys.stdout)
+        print()

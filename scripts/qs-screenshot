@@ -1,0 +1,183 @@
+#!/usr/bin/env bash
+# qs-screenshot region|full|window [--clip-only]
+#
+#   region  pick a region (or click a window) with the Quickshell overlay (Screenshot.qml)
+#   full    the focused monitor
+#   window  the active window (clipped to its monitor)
+#
+# Saves ~/Pictures/Screenshots/screenshot_YYYYMMDD_HHMMSS-<mode>.png, copies it to the
+# clipboard and sends a notification (click: edit it in Satty - crop/draw/text/arrows/blur;
+# Enter in Satty copies + saves <name>-edited.png and closes; "Open": view it; "Show in folder").
+# --clip-only: clipboard only, nothing is saved (click the notification to edit; Enter copies).
+#
+# Region IPC: the script calls `qs ipc call screenshot select` (or selectFrozen <png>), and
+# the overlay writes "x,y wxh" (global logical px, empty = cancelled) to $RESULT once it has
+# hidden itself. Freeze frame: the focused monitor is grabbed first and shown as the overlay
+# background; the selection is then cropped from that grab, so menus/tooltips stay as they
+# were. QS_SCREENSHOT_FREEZE=0 disables it (overlay over the live screen, then grim -g).
+set -euo pipefail
+
+usage() { echo "usage: qs-screenshot region|full|window [--clip-only]" >&2; exit 2; }
+
+mode="" clip_only=0
+for a in "$@"; do
+    case $a in
+        region|full|window) mode=$a ;;
+        --clip-only) clip_only=1 ;;
+        *) usage ;;
+    esac
+done
+[[ -n $mode ]] || usage
+
+run=${XDG_RUNTIME_DIR:-/tmp}
+dir="$HOME/Pictures/Screenshots"
+RESULT="$run/qs-screenshot.result"     # must match Screenshot.qml
+FREEZE="$run/qs-screenshot-freeze.png"
+TIMEOUT=300                            # seconds to wait for a selection
+
+fail() {
+    echo "qs-screenshot: $*" >&2
+    notify-send -a Screenshot -u critical "Screenshot failed" "$*" 2>/dev/null || true
+    exit 1
+}
+
+# one at a time (a second Print while the overlay is open is ignored)
+exec 9>"$run/qs-screenshot.lock"
+flock -n 9 || exit 0
+
+# focused monitor: name x y logical-w logical-h scale
+read -r mon mx my mw mh scale < <(hyprctl monitors -j | jq -r '
+    .[] | select(.focused) |
+    (if (.transform % 2) == 1 then [.height, .width] else [.width, .height] end) as $s |
+    "\(.name) \(.x) \(.y) \($s[0] / .scale | round) \($s[1] / .scale | round) \(.scale)"') \
+    || fail "no focused monitor"
+
+if (( clip_only )); then
+    out="$run/qs-screenshot-clip-$(date +%s%N).png"   # unique: the notification may edit it later
+    find "$run" -maxdepth 1 -name 'qs-screenshot-clip-*.png' -mmin +720 -delete 2>/dev/null || true
+else
+    mkdir -p "$dir"
+    out="$dir/screenshot_$(date +%Y%m%d_%H%M%S)-$mode.png"
+fi
+
+case $mode in
+full)
+    grim -o "$mon" "$out" || fail "grim failed"
+    ;;
+
+window)
+    # at/size clipped to the focused monitor (scrolling layouts leave windows partly off-screen)
+    geom=$(hyprctl activewindow -j | jq -r --argjson mx "$mx" --argjson my "$my" \
+            --argjson mw "$mw" --argjson mh "$mh" '
+        select(.at != null) |
+        ([.at[0], $mx] | max) as $x1 | ([.at[1], $my] | max) as $y1 |
+        ([.at[0] + .size[0], $mx + $mw] | min) as $x2 |
+        ([.at[1] + .size[1], $my + $mh] | min) as $y2 |
+        select($x2 > $x1 and $y2 > $y1) |
+        "\($x1),\($y1) \($x2 - $x1)x\($y2 - $y1)"') || true
+    [[ -n $geom ]] || fail "no active window on the focused monitor"
+    grim -g "$geom" "$out" || fail "grim failed"
+    ;;
+
+region)
+    rm -f "$RESULT"
+    frozen=0
+    if [[ ${QS_SCREENSHOT_FREEZE:-1} != 0 ]] && command -v ffmpeg >/dev/null \
+        && grim -l 1 -o "$mon" "$FREEZE" 2>/dev/null; then
+        frozen=1
+        qs ipc call screenshot selectFrozen "$FREEZE" >/dev/null || fail "quickshell is not running"
+    else
+        qs ipc call screenshot select >/dev/null || fail "quickshell is not running"
+    fi
+
+    geom=""
+    for (( i = 0; i < TIMEOUT * 20; i++ )); do
+        if [[ -e $RESULT ]]; then geom=$(<"$RESULT"); break; fi
+        sleep 0.05
+    done
+    [[ -e $RESULT ]] || qs ipc call screenshot cancel >/dev/null 2>&1 || true
+    rm -f "$RESULT"
+    if [[ ! $geom =~ ^(-?[0-9]+),(-?[0-9]+)\ ([0-9]+)x([0-9]+)$ ]] \
+        || (( BASH_REMATCH[3] == 0 || BASH_REMATCH[4] == 0 )); then
+        rm -f "$FREEZE"
+        exit 0   # cancelled
+    fi
+
+    if (( frozen )); then
+        # crop the frozen grab: global logical -> monitor-local physical pixels
+        read -r cx cy cw ch < <(awk -v x="${BASH_REMATCH[1]}" -v y="${BASH_REMATCH[2]}" \
+            -v w="${BASH_REMATCH[3]}" -v h="${BASH_REMATCH[4]}" \
+            -v mx="$mx" -v my="$my" -v s="$scale" 'function r(v) { return int(v + 0.5) }
+            BEGIN { x1 = r((x - mx) * s); y1 = r((y - my) * s)
+                    print x1, y1, r((x - mx + w) * s) - x1, r((y - my + h) * s) - y1 }')
+        ffmpeg -loglevel error -y -i "$FREEZE" -vf "crop=$cw:$ch:$cx:$cy" \
+            -frames:v 1 -update 1 "$out" || fail "ffmpeg crop failed"
+        rm -f "$FREEZE"
+    else
+        grim -g "$geom" "$out" || fail "grim failed"
+    fi
+    ;;
+esac
+
+wl-copy --type image/png < "$out" 9>&-   # wl-copy forks and would keep the lock
+
+name=$(basename "$out")
+
+# edit in Satty (crop, pen, text, arrows, boxes, highlight, blur); Enter = copy (+ save) + close.
+# Satty's own notifications are off (broken icon, one per action); after it closes we send a
+# single one in the same style, saying what happened (saved and/or copied). Clicking it edits again.
+clip_sum() { wl-paste -l 2>/dev/null | grep -qx image/png && wl-paste -t image/png | sha1sum; }
+fsig()     { stat -c '%y %s' "$1" 2>/dev/null || true; }
+
+edit() {
+    local src=$1 dst=${2:-} args=(-f "$1" --resize smart --floating-hack --disable-notifications)
+    if [[ -n $dst ]]; then args+=(-o "$dst"); else args+=(--actions-on-enter save-to-clipboard,exit); fi
+    local clip0 file0 saved=0 copied=0
+    clip0=$(clip_sum || true); file0=$(fsig "${dst:-/nonexistent}")
+    satty "${args[@]}" || true
+    [[ -n $dst && -e $dst && $(fsig "$dst") != "$file0" ]] && saved=1
+    local clip1; clip1=$(clip_sum || true)
+    [[ -n $clip1 && $clip1 != "$clip0" ]] && copied=1
+
+    local act
+    if (( saved )); then
+        local body; body="$(basename "$dst")"
+        (( copied )) && body+=" · copied"
+        act=$(timeout 12h notify-send -a Screenshot -i "$dst" \
+            -A default=Edit -A open=Open -A folder="Show in folder" \
+            "Edited screenshot saved" "$body · click to edit") || return 0
+        case $act in
+            default) edit "$dst" "$dst" ;;
+            open)    exec xdg-open "$dst" ;;
+            folder)  exec xdg-open "$(dirname "$dst")" ;;
+        esac
+    elif (( copied )); then
+        local img="$run/qs-screenshot-clip-$(date +%s%N)-edited.png"   # thumbnail + re-edit source
+        wl-paste -t image/png > "$img" 2>/dev/null || img=$src
+        act=$(timeout 12h notify-send -a Screenshot -i "$img" -A default=Edit \
+            "Edited screenshot copied" "Copied to the clipboard · click to edit") || return 0
+        [[ $act == default ]] && edit "$img"
+    fi
+    return 0
+}
+
+# notify-send -A blocks until an action is chosen or the notification is closed; run it
+# detached. timeout: don't linger forever if the notification daemon goes away.
+(
+    exec 9>&- </dev/null >/dev/null 2>&1
+    if (( clip_only )); then
+        act=$(timeout 12h notify-send -a Screenshot -i "$out" -A default=Edit \
+            "Screenshot copied" "Copied to the clipboard · click to edit") || exit 0
+        [[ $act == default ]] && edit "$out"
+        exit 0
+    fi
+    act=$(timeout 12h notify-send -a Screenshot -i "$out" \
+        -A default=Edit -A open=Open -A folder="Show in folder" \
+        "Screenshot saved" "$name · click to edit") || exit 0
+    case $act in
+        default) edit "$out" "${out%.png}-edited.png" ;;
+        open)    exec xdg-open "$out" ;;
+        folder)  exec xdg-open "$dir" ;;
+    esac
+) &
+disown

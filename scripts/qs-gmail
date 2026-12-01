@@ -1,0 +1,520 @@
+#!/usr/bin/python3 -I
+"""qs-gmail: newest unread INBOX mails as JSON, for the Quickshell Gmail card.
+Several accounts are supported; they are fetched in parallel and merged.
+
+Prints one JSON object on stdout:
+  {"ok": true, "account": first-user, "inbox_url": ..., "unread": total,
+   "accounts": [{"account", "inbox_url", "unread", "ok", "error"}, ...],
+   "messages": [{"account", "from", "address", "subject", "date", "snippet", "uid",
+                 "thread_url"}, ...]}                     (newest first, all accounts)
+  {"ok": false, "error": "..."}        ("no-credentials" when nothing is set up)
+"ok" is true when at least one account worked; failed ones carry their own "error".
+
+Only Gmail's General and Notifications mail is shown (Gmail search via X-GM-RAW):
+  general        unread, not in Promotions / Social / Forums / Updates (Primary + uncategorised)
+  notifications  unread in Updates
+Each message has "category"; each account has "unread_general" and "unread_notifications"
+and "unread" = their sum.
+
+  qs-gmail --read <account> <uid>     one message in full (still read-only, stays unread):
+  {"ok": true, "account", "uid", "from", "address", "to", "subject", "date", "text",
+   "truncated", "thread_url"}
+
+Works for @gmail.com and Google Workspace accounts (always imap.gmail.com). Links use
+?authuser=<account> so they open the right account when several are signed in.
+
+Credentials (an app password per account, https://myaccount.google.com/apppasswords):
+  1. GNOME keyring, one item per account, all with service=qs-gmail and any distinct
+     account attribute (sorted by it; the first one is the "main" account):
+       secret-tool store --label="qs-gmail" service qs-gmail account gmail
+       secret-tool store --label="qs-gmail" service qs-gmail account work
+     secret = "address:app-password" (spaces in the password are ignored)
+  2. ~/.config/quickshell/gmail.json (chmod 600), used only when the keyring has none:
+       {"user": "...", "app_password": "..."}
+       or {"accounts": [{"user": "...", "app_password": "..."}, ...]}
+
+The mailbox is opened read-only (EXAMINE) and bodies are fetched with BODY.PEEK,
+so nothing is marked as read. Only the Python standard library is used.
+"""
+
+import email
+import email.header
+import email.policy
+import email.utils
+import html
+import html.parser
+import imaplib
+import json
+import os
+import re
+import socket
+import ssl
+import stat
+import subprocess
+import sys
+import unicodedata
+from concurrent.futures import ThreadPoolExecutor
+import urllib.parse
+from datetime import datetime, timezone
+
+HOST = "imap.gmail.com"
+# Gmail-search filters (X-GM-RAW); promotions, social and forums are left out
+CATEGORIES = [
+    ("general", "is:unread -category:promotions -category:social -category:forums -category:updates"),
+    ("notifications", "is:unread category:updates"),
+]
+PORT = 993
+MAX_MESSAGES = 8
+SNIPPET_LEN = 120
+TEXT_PEEK_BYTES = 16384          # partial body fetch, enough for a snippet
+TIMEOUT = 20
+CONFIG_SHORT = "~/.config/quickshell/gmail.json"
+CONFIG = os.path.expanduser(CONFIG_SHORT)
+WEB_BASE = "https://mail.google.com/mail/"
+
+
+class Fail(Exception):
+    pass
+
+
+def out(obj, code=0):
+    sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
+    sys.stdout.flush()
+    sys.exit(code)
+
+
+# ---------------------------------------------------------------- credentials
+
+def split_secret(secret):
+    """ "address:app password" -> (user, password); spaces in the password
+    (Google shows it as four groups) are removed."""
+    user, sep, pw = secret.strip().partition(":")
+    user, pw = user.strip(), re.sub(r"\s+", "", pw)
+    if not sep or not user or not pw:
+        return None
+    return user, pw
+
+
+def from_keyring():
+    """All qs-gmail items in the keyring, sorted by their account attribute."""
+    try:
+        r = subprocess.run(
+            ["secret-tool", "search", "--all", "--unlock", "service", "qs-gmail"],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        return []                        # no secret-tool / no secret service / timed out
+    text = (r.stdout + b"\n" + r.stderr).decode("utf-8", "replace")
+    items, cur = [], None
+    for line in text.splitlines():
+        if line.startswith("["):
+            cur = {}
+            items.append(cur)
+        elif cur is not None and " = " in line:
+            k, _, v = line.partition(" = ")
+            cur[k.strip()] = v
+    found = []
+    for it in sorted(items, key=lambda i: i.get("attribute.account", "")):
+        if "secret" not in it:
+            continue
+        creds = split_secret(it["secret"])
+        if creds is None:
+            raise Fail('keyring secret must look like "address:app-password"')
+        if creds[0] not in (u for u, _ in found):
+            found.append(creds)
+    return found
+
+
+def from_file():
+    try:
+        fd = os.open(CONFIG, os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        raise Fail(f"cannot open {CONFIG_SHORT}: {e.strerror}")
+    with os.fdopen(fd, "r", encoding="utf-8") as f:
+        st = os.fstat(f.fileno())
+        if st.st_mode & (stat.S_IRWXG | stat.S_IRWXO):
+            raise Fail(f"{CONFIG_SHORT} is readable by others: run chmod 600 on it")
+        if st.st_uid != os.getuid():
+            raise Fail(f"{CONFIG_SHORT} is not owned by you")
+        try:
+            data = json.load(f)
+        except ValueError:
+            raise Fail(f"{CONFIG_SHORT} is not valid JSON")
+    entries = data.get("accounts") if isinstance(data, dict) and "accounts" in data else [data]
+    if not isinstance(entries, list):
+        raise Fail(f'{CONFIG_SHORT}: "accounts" must be a list')
+    found = []
+    for e in entries:
+        user = str(e.get("user", "")).strip() if isinstance(e, dict) else ""
+        pw = re.sub(r"\s+", "", str(e.get("app_password", ""))) if isinstance(e, dict) else ""
+        if not user or not pw:
+            raise Fail(f'{CONFIG_SHORT} needs "user" and "app_password" for every account')
+        found.append((user, pw))
+    return found
+
+
+def credentials():
+    return from_keyring() or from_file() or []
+
+
+# ---------------------------------------------------------------- parsing
+
+_INVISIBLE = {"͏", "­", " ", "ㅤ"}
+
+
+class _TextOnly(html.parser.HTMLParser):
+    SKIP = {"style", "script", "head", "title"}
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.parts, self.skip = [], 0
+
+    def handle_starttag(self, tag, attrs):
+        if tag in self.SKIP:
+            self.skip += 1
+        elif tag in ("br", "p", "div", "tr", "li"):
+            self.parts.append(" ")
+
+    def handle_endtag(self, tag):
+        if tag in self.SKIP and self.skip:
+            self.skip -= 1
+
+    def handle_data(self, data):
+        if not self.skip:
+            self.parts.append(data)
+
+
+def html_to_text(s):
+    p = _TextOnly()
+    try:
+        p.feed(s)
+        p.close()
+    except Exception:
+        pass
+    return html.unescape("".join(p.parts))
+
+
+def clean(s):
+    # newsletter preheaders pad with zero-width / format characters
+    s = "".join(c for c in s if c not in _INVISIBLE and unicodedata.category(c) != "Cf")
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def part_text(part):
+    try:
+        return part.get_content()
+    except Exception:
+        raw = part.get_payload(decode=True) or b""   # lenient for truncated base64/qp
+        return raw.decode(part.get_content_charset() or "utf-8", "replace")
+
+
+def snippet_of(msg):
+    plain = htmlpart = None
+    for part in msg.walk():
+        if part.is_multipart() or part.get_content_disposition() == "attachment":
+            continue
+        ctype = part.get_content_type()
+        if ctype == "text/plain" and plain is None:
+            plain = part
+        elif ctype == "text/html" and htmlpart is None:
+            htmlpart = part
+    text = ""
+    if plain is not None:
+        lines = [l for l in part_text(plain).splitlines() if not l.lstrip().startswith(">")]
+        text = clean(" ".join(lines))
+    if not text and htmlpart is not None:
+        text = clean(html_to_text(part_text(htmlpart)))
+    if len(text) > SNIPPET_LEN:
+        text = text[:SNIPPET_LEN].rstrip() + "…"
+    return text
+
+
+def iso_date(msg, internaldate):
+    try:
+        d = email.utils.parsedate_to_datetime(str(msg.get("date", "")))
+        if d.tzinfo is None:
+            d = d.replace(tzinfo=timezone.utc)
+        return d.isoformat()
+    except Exception:
+        pass
+    if internaldate:
+        t = imaplib.Internaldate2tuple(internaldate.encode())
+        if t:
+            return datetime(*t[:6]).astimezone().isoformat()
+    return ""
+
+
+def header_str(msg, name):
+    try:
+        v = msg.get(name)
+        return clean(str(v)) if v is not None else ""
+    except Exception:                    # badly encoded header: decode by hand
+        raw = msg.get_all(name, failobj=[""])[0]
+        return clean(str(email.header.make_header(email.header.decode_header(str(raw)))))
+
+
+def parse_fetch(data):
+    """Group an imaplib UID FETCH response into {uid: {"meta": str, "HEADER": bytes,
+    "TEXT": bytes}}. Item names come from the text before each literal."""
+    msgs, cur = {}, None
+    for item in data:
+        if isinstance(item, tuple):
+            prefix = item[0].decode("ascii", "replace")
+            if re.match(r"^\d+ \(", prefix):
+                cur = {"meta": ""}
+                msgs[id(cur)] = cur
+            if cur is None:
+                continue
+            cur["meta"] += " " + prefix
+            m = re.search(r"BODY\[(HEADER|TEXT)\](?:<\d+>)? \{\d+\}$", prefix)
+            if m:
+                cur[m.group(1)] = item[1]
+        elif isinstance(item, bytes) and cur is not None:
+            cur["meta"] += " " + item.decode("ascii", "replace")
+    result = {}
+    for m in msgs.values():
+        u = re.search(r"\bUID (\d+)", m["meta"])
+        if u:
+            result[int(u.group(1))] = m
+    return result
+
+
+def web_url(account, fragment):
+    return WEB_BASE + "?authuser=" + urllib.parse.quote(account, safe="") + "#" + fragment
+
+
+def build(uid, m, account):
+    raw = (m.get("HEADER") or b"") + (m.get("TEXT") or b"")
+    msg = email.message_from_bytes(raw, policy=email.policy.default)
+    name, addr = email.utils.parseaddr(header_str(msg, "from"))
+    idate = re.search(r'INTERNALDATE "([^"]+)"', m["meta"])
+    mid = header_str(msg, "message-id").strip("<> ")
+    if mid:
+        url = web_url(account, "search/" + urllib.parse.quote("rfc822msgid:" + mid, safe=""))
+    else:
+        url = web_url(account, "inbox")
+    try:
+        snip = snippet_of(msg)
+    except Exception:
+        snip = ""
+    return {
+        "from": name or addr or "(unknown sender)",
+        "address": addr,
+        "subject": header_str(msg, "subject") or "(no subject)",
+        "date": iso_date(msg, 'INTERNALDATE "%s"' % idate.group(1) if idate else ""),
+        "snippet": snip,
+        "uid": uid,
+        "thread_url": url,
+    }
+
+
+# ---------------------------------------------------------------- IMAP
+
+def login_error(e):
+    """Readable text for a failed LOGIN/SELECT (Gmail and Workspace wordings)."""
+    raw = e.args[0] if isinstance(e, Exception) and e.args else e
+    msg = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw)
+    low = msg.lower()
+    if "imap" in low and ("disabled" in low or "not enabled" in low or "enable" in low):
+        return ("IMAP is disabled for this account: enable it in Gmail settings "
+                "(Forwarding and POP/IMAP), or your Workspace admin has turned it off")
+    if "application-specific password" in low or "app password" in low:
+        return ("Google wants an app password: create one at myaccount.google.com/apppasswords "
+                "(if that page is unavailable, your Workspace admin has disabled app passwords)")
+    if "web browser" in low or "webloginrequired" in low:
+        return "Google blocked the sign-in: log in once in the browser, then retry"
+    if "authenticationfailed" in low or "invalid credentials" in low:
+        return ("login failed (AUTHENTICATIONFAILED): check the address and app password; "
+                "for a Workspace account, IMAP or app passwords may be disabled by the admin")
+    return "login failed: " + clean(msg)
+
+
+def fetch(user, pw):
+    ctx = ssl.create_default_context()
+    imap = imaplib.IMAP4_SSL(HOST, PORT, ssl_context=ctx, timeout=TIMEOUT)
+    try:
+        try:
+            imap.login(user, pw)
+        except imaplib.IMAP4.error as e:
+            raise Fail(login_error(e))
+        typ, data = imap.select("INBOX", readonly=True)    # EXAMINE: never changes flags
+        if typ != "OK":
+            raise Fail(login_error(data[0] if data else b"cannot open INBOX"))
+        cats = {}
+        for cat, query in CATEGORIES:
+            typ, data = imap.uid("SEARCH", None, "X-GM-RAW", '"%s"' % query)
+            if typ != "OK":
+                raise Fail("search failed")
+            cats[cat] = sorted(int(x) for x in (data[0] or b"").split())
+        catOf = {u: c for c, us in cats.items() for u in us[-MAX_MESSAGES:]}
+        newest = sorted(catOf)
+        messages = []
+        if newest:
+            typ, data = imap.uid(
+                "FETCH", ",".join(map(str, newest)),
+                "(UID INTERNALDATE BODY.PEEK[HEADER] BODY.PEEK[TEXT]<0.%d>)" % TEXT_PEEK_BYTES)
+            if typ != "OK":
+                raise Fail("fetch failed")
+            parsed = parse_fetch(data)
+            messages = [dict(build(u, parsed[u], user), category=catOf[u]) for u in newest if u in parsed]
+            messages.sort(key=lambda x: (x["date"] and datetime.fromisoformat(x["date"]).timestamp()) or 0,
+                          reverse=True)
+        return {"ok": True, "account": user, "inbox_url": web_url(user, "inbox"),
+                "unread": sum(len(v) for v in cats.values()),
+                "unread_general": len(cats["general"]), "unread_notifications": len(cats["notifications"]),
+                "messages": messages}
+    finally:
+        try:
+            imap.logout()
+        except Exception:
+            pass
+
+
+READ_MAX_BYTES = 400000          # partial fetch of a huge mail is fine for reading
+READ_MAX_CHARS = 30000
+
+
+def body_text(msg):
+    """Readable text of a message: text/plain (quotes kept), else HTML stripped to text."""
+    plain = htmlpart = None
+    for part in msg.walk():
+        if part.is_multipart() or part.get_content_disposition() == "attachment":
+            continue
+        ctype = part.get_content_type()
+        if ctype == "text/plain" and plain is None:
+            plain = part
+        elif ctype == "text/html" and htmlpart is None:
+            htmlpart = part
+    text = ""
+    if plain is not None:
+        text = part_text(plain)
+    if not text.strip() and htmlpart is not None:
+        text = html_to_text(part_text(htmlpart).replace("</p>", "\n\n").replace("<br", "\n<br"))
+    text = "".join(c for c in text if c == "\n" or (c not in _INVISIBLE and unicodedata.category(c) != "Cf"))
+    lines = [re.sub(r"[ \t\r]+", " ", l).strip() for l in text.splitlines()]
+    text = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+    return text
+
+
+def read_one(user, pw, uid):
+    ctx = ssl.create_default_context()
+    imap = imaplib.IMAP4_SSL(HOST, PORT, ssl_context=ctx, timeout=TIMEOUT)
+    try:
+        try:
+            imap.login(user, pw)
+        except imaplib.IMAP4.error as e:
+            raise Fail(login_error(e))
+        typ, data = imap.select("INBOX", readonly=True)    # EXAMINE: never changes flags
+        if typ != "OK":
+            raise Fail(login_error(data[0] if data else b"cannot open INBOX"))
+        typ, data = imap.uid("FETCH", str(uid),
+                             "(UID INTERNALDATE BODY.PEEK[HEADER] BODY.PEEK[TEXT]<0.%d>)" % READ_MAX_BYTES)
+        if typ != "OK":
+            raise Fail("fetch failed")
+        parsed = parse_fetch(data)
+        if uid not in parsed:
+            raise Fail("message not found (moved or deleted?)")
+        m = parsed[uid]
+        info = build(uid, m, user)
+        raw = (m.get("HEADER") or b"") + (m.get("TEXT") or b"")
+        msg = email.message_from_bytes(raw, policy=email.policy.default)
+        text = body_text(msg)
+        info.update({"ok": True, "account": user, "to": header_str(msg, "to"),
+                     "text": text[:READ_MAX_CHARS], "truncated": len(text) > READ_MAX_CHARS})
+        info.pop("snippet", None)
+        return info
+    finally:
+        try:
+            imap.logout()
+        except Exception:
+            pass
+
+
+def read_main(account, uid):
+    pw = None
+    try:
+        match = [c for c in credentials() if c[0].lower() == account.lower()]
+        if not match:
+            out({"ok": False, "error": "no credentials for %s" % account}, 1)
+        user, pw = match[0]
+        out(read_one(user, pw, int(uid)))
+    except SystemExit:
+        raise
+    except Exception as e:
+        err = account_error(e)
+    if pw:
+        err = err.replace(pw, "***")
+    out({"ok": False, "error": err}, 1)
+
+
+def account_error(e):
+    if isinstance(e, Fail):
+        return str(e)
+    if isinstance(e, (socket.timeout, TimeoutError)):
+        return "network: timed out"
+    if isinstance(e, socket.gaierror):
+        return "network: offline (cannot resolve %s)" % HOST
+    if isinstance(e, ssl.SSLError):
+        return "TLS error: %s" % (e.reason or e)
+    if isinstance(e, OSError):
+        return "network: %s" % (e.strerror or e)
+    if isinstance(e, imaplib.IMAP4.error):
+        return "IMAP error: %s" % e
+    return "%s: %s" % (type(e).__name__, e)   # never dump a traceback (or locals)
+
+
+def fetch_one(creds):
+    user, pw = creds
+    try:
+        res = fetch(user, pw)
+        for m in res["messages"]:
+            m["account"] = user
+        return res
+    except Exception as e:
+        return {"ok": False, "account": user, "inbox_url": web_url(user, "inbox"),
+                "unread": 0, "messages": [], "error": account_error(e).replace(pw, "***")}
+
+
+def ts(m):
+    try:
+        return datetime.fromisoformat(m["date"]).timestamp() if m.get("date") else 0
+    except ValueError:
+        return 0
+
+
+def main():
+    secrets = []
+    try:
+        accounts = credentials()
+        if not accounts:
+            out({"ok": False, "error": "no-credentials"}, 1)
+        secrets = [pw for _, pw in accounts]
+        with ThreadPoolExecutor(max_workers=min(8, len(accounts))) as pool:
+            results = list(pool.map(fetch_one, accounts))
+        good = [r for r in results if r["ok"]]
+        summary = [{"account": r["account"], "inbox_url": r["inbox_url"], "unread": r["unread"],
+                    "unread_general": r.get("unread_general", 0),
+                    "unread_notifications": r.get("unread_notifications", 0),
+                    "ok": r["ok"], "error": r.get("error", "")} for r in results]
+        if not good:
+            err = results[0]["error"] if len(results) == 1 else \
+                "; ".join("%s: %s" % (r["account"], r["error"]) for r in results)
+            out({"ok": False, "error": err, "accounts": summary}, 1)
+        messages = sorted((m for r in good for m in r["messages"]), key=ts, reverse=True)
+        out({"ok": True, "account": results[0]["account"], "inbox_url": results[0]["inbox_url"],
+             "unread": sum(r["unread"] for r in good), "accounts": summary,
+             "messages": messages})          # up to MAX_MESSAGES per account
+    except SystemExit:
+        raise
+    except Exception as e:
+        err = account_error(e)
+    for pw in secrets:
+        err = err.replace(pw, "***")
+    out({"ok": False, "error": err}, 1)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 4 and sys.argv[1] == "--read":
+        read_main(sys.argv[2], sys.argv[3])
+    main()

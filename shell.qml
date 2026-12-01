@@ -2,6 +2,17 @@
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import qs.common
+import qs.modules.bar
+import qs.modules.chess
+import qs.modules.dashboard
+import qs.modules.launcher
+import qs.modules.notifications
+import qs.modules.osd
+import qs.modules.screenshot
+import qs.modules.settings
+import qs.modules.wallpaper
+import qs.services
 
 ShellRoot {
     Wallpaper {}

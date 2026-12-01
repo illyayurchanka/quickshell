@@ -1,0 +1,224 @@
+import QtQuick
+import QtQuick.Layouts
+import Quickshell
+import Quickshell.Services.UPower
+import qs.common
+
+// The bar's glass pill (used by Bar.qml; also loaded standalone by the dev test window).
+// Resting state is just the Framework gear. Clicking the gear spins it and slides the pill
+// open to the right:
+//   [ gear | date + time (widgets workspace) | battery % (below 40%) | control panel ]
+// A second gear click collapses it; it also collapses by itself after ~6s without hover,
+// but stays open while the control panel or the widgets workspace is shown.
+// Battery below 40% is always flagged by a tinted dot on the gear.
+// Its width animates; Bar.qml's input mask follows this item, so it tracks the animation.
+Item {
+    id: bar
+    readonly property int pillHeight: 26
+    readonly property int inset: 2          // segment highlight inset inside the pill
+    readonly property int gearSize: 18
+
+    // ---- expand / collapse ----
+    property bool open: false               // user-expanded (gear click)
+    readonly property bool pinned: Globals.settingsOpen || Globals.dashboardOpen
+    readonly property bool expanded: open || pinned
+    // after the panel / widgets close, linger open and auto-collapse like a click-open
+    onPinnedChanged: if (pinned) open = true
+
+    // gear spins forward when opening, back when closing
+    property real gearAngle: 0
+    onExpandedChanged: gearAngle += expanded ? 180 : -180
+
+    Timer {
+        id: autoCollapse
+        interval: 700           // collapse shortly after the pointer leaves
+        running: bar.open && !bar.pinned && !pillHover.hovered && !gestureHold.running
+        onTriggered: bar.open = false
+    }
+
+    // opened from outside (touchpad swipe → `qs ipc call bar open`): the pointer isn't on
+    // the pill, so hold it open for a while before the normal hover auto-collapse applies
+    Timer { id: gestureHold; interval: 4000 }
+    Connections {
+        target: Globals
+        function onBarRequest(action) {
+            const want = action === "toggle" ? !bar.expanded : action === "open"
+            if (want) { bar.open = true; gestureHold.restart() }
+            else { gestureHold.stop(); bar.open = false }
+        }
+    }
+
+    // battery state
+    readonly property var dev: UPower.displayDevice
+    property real batPctOverride: -1       // dev test window only
+    readonly property real batPct: batPctOverride >= 0 ? batPctOverride
+        : (dev?.percentage ?? 0) * (dev?.percentage > 1 ? 1 : 100)
+    readonly property bool hasBattery: batPctOverride >= 0 || (dev?.isLaptopBattery ?? false)
+    readonly property bool batLow: hasBattery && batPct < 40   // gear dot + tinted rim
+    readonly property bool batShown: hasBattery                 // % always shown in the pill
+    readonly property color batTint: batPct < 15 ? Theme.error : Theme.warn
+
+    // one clickable part of the pill, with its own hover / active highlight
+    component Segment: Rectangle {
+        id: seg
+        property bool active: false
+        property bool interactive: true
+        property bool tappable: interactive
+        property int pad: 8
+        default property alias content: segRow.data
+        signal clicked()
+
+        implicitWidth: segRow.implicitWidth + 2 * pad
+        implicitHeight: bar.pillHeight - 2 * bar.inset
+        radius: Theme.radius
+        color: "transparent"   // no hover/active highlight (user preference)
+        Behavior on color { ColorAnimation { duration: 120 } }
+
+        HoverHandler {
+            id: segHover
+            enabled: seg.interactive
+            cursorShape: Qt.PointingHandCursor
+        }
+        TapHandler {
+            enabled: seg.tappable
+            onTapped: seg.clicked()
+        }
+        RowLayout {
+            id: segRow
+            anchors.centerIn: parent
+            spacing: 6
+        }
+    }
+    component Divider: Rectangle {
+        implicitWidth: 1
+        implicitHeight: bar.pillHeight - 12
+        color: Theme.glassEdge
+    }
+
+    height: bar.pillHeight
+    readonly property real collapsedWidth: gearSeg.implicitWidth + 2 * bar.inset
+    readonly property real expandedWidth: segments.implicitWidth + 2 * bar.inset
+    width: bar.expanded ? expandedWidth : collapsedWidth
+    Behavior on width { NumberAnimation { duration: 460; easing.type: Easing.OutCubic } }
+
+    // expands on hover (no click needed)
+    HoverHandler { id: pillHover; onHoveredChanged: if (hovered) bar.open = true }
+
+    Glass {
+        anchors.fill: parent
+        fill: Theme.glassFill
+        edge: bar.batLow ? Qt.alpha(bar.batTint, 0.5) : Theme.glassEdge
+        shadowBlur: 10
+    }
+
+    Item {
+        anchors.fill: parent
+        clip: true
+
+        RowLayout {
+            id: segments
+            x: bar.inset
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 2
+
+            // ---- Framework gear: expand / collapse ----
+            Segment {
+                id: gearSeg
+                pad: 2
+                onClicked: bar.open = !bar.expanded
+
+                Item {
+                    implicitWidth: bar.gearSize
+                    implicitHeight: bar.gearSize
+
+                    Image {
+                        anchors.fill: parent
+                        source: Quickshell.shellPath("assets/framework.svg")
+                        sourceSize: Qt.size(bar.gearSize * 2, bar.gearSize * 2)
+                        smooth: true
+                        antialiasing: true
+                        rotation: bar.gearAngle
+                        Behavior on rotation {
+                            NumberAnimation { duration: 560; easing.type: Easing.OutBack; easing.overshoot: 1.4 }
+                        }
+                    }
+                    // low battery: always visible, also while collapsed
+                    Rectangle {
+                        visible: bar.batLow
+                        anchors { right: parent.right; top: parent.top; margins: -2 }
+                        width: 7
+                        height: 7
+                        radius: Theme.radius
+                        color: bar.batTint
+                        border.width: 1
+                        border.color: Theme.bg
+                    }
+                }
+            }
+
+            // ---- revealed when expanded ----
+            RowLayout {
+                spacing: 2
+                opacity: bar.expanded ? 1 : 0
+                enabled: bar.expanded
+                Behavior on opacity { NumberAnimation { duration: bar.expanded ? 320 : 160 } }
+
+                Divider {}
+
+                // clock: widgets workspace
+                Segment {
+                    active: Globals.dashboardOpen
+                    onClicked: Globals.dashboardRequest("toggle")
+
+                    SystemClock { id: clock; precision: SystemClock.Minutes }
+                    Text {
+                        text: Qt.formatDateTime(clock.date, "ddd d MMM")
+                        color: Theme.fgDim
+                        font.family: Theme.font
+                        font.pixelSize: Theme.fontSize - 1
+                    }
+                    Text {
+                        text: Qt.formatDateTime(clock.date, "HH:mm")
+                        color: Theme.fg
+                        font.family: Theme.font
+                        font.pixelSize: Theme.fontSize
+                        font.bold: true
+                    }
+                }
+
+                // battery percentage: only when it matters
+                Segment {
+                    visible: bar.batShown
+                    interactive: false
+                    pad: 4
+                    Text {
+                        text: Icons.battery(bar.batPct, !UPower.onBattery)
+                        color: bar.batLow ? bar.batTint : Theme.fg
+                        font.family: Theme.iconFont
+                        font.pixelSize: Theme.fontSize + 2
+                    }
+                    Text {
+                        text: Math.round(bar.batPct) + "%"
+                        color: bar.batLow ? bar.batTint : Theme.fg
+                        font.family: Theme.font
+                        font.pixelSize: Theme.fontSize - 1
+                        font.bold: true
+                    }
+                }
+
+                // control panel
+                Segment {
+                    pad: 4
+                    active: Globals.settingsOpen
+                    onClicked: Globals.settingsOpen = !Globals.settingsOpen
+                    Text {
+                        text: String.fromCodePoint(0xF062E)   // mdi tune
+                        color: Globals.settingsOpen ? Theme.fg : Theme.primary
+                        font.family: Theme.iconFont
+                        font.pixelSize: Theme.fontSize + 3
+                    }
+                }
+            }
+        }
+    }
+}

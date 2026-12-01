@@ -1,0 +1,420 @@
+#!/usr/bin/python3 -I
+"""Logseq journal to-dos for the Quickshell widgets (DashTodo.qml / LogseqTodo.qml).
+
+Talks to the running Logseq desktop app through its local HTTP API server
+(Settings > Features > "HTTP APIs server", default http://127.0.0.1:12315/api):
+POST {"method": "logseq.<Ns>.<method>", "args": [...]} with "Authorization: Bearer <token>".
+
+  qs-logseq list   YYYY-MM-DD          tasks on that day's journal page
+  qs-logseq add    YYYY-MM-DD "text"   append a new task (creates the journal page if needed)
+  qs-logseq toggle <block-uuid>        todo <-> done
+  qs-logseq delete <block-uuid>        remove the block
+  qs-logseq days   YYYY-MM             days of that month that have tasks (calendar dots)
+
+Options: --url URL (default http://127.0.0.1:12315/api), --token-file PATH, --timeout SEC.
+Token: ~/.config/quickshell/logseq-token (chmod 600) or `secret-tool lookup service qs-logseq`.
+
+Always prints one JSON object. Failures: {"ok": false, "error": "offline" | "no-token" |
+"unauthorized" | "<message>"}.
+
+DB graphs (Logseq 2.x): a task is a block with the built-in :logseq.property/status (closed
+values Backlog / Todo / Doing / In Review / Done / Canceled; setting it also tags the
+block #Task). Status is read with logseq.DB.datascriptQuery and written with
+logseq.Editor.upsertBlockProperty(uuid, "logseq.property/status", "Done"). File graphs
+(Logseq 0.10.x) keep a "TODO " / "DONE " marker at the start of the block text instead;
+that is handled as a fallback.
+"""
+import datetime
+import json
+import os
+import re
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+
+DEFAULT_URL = "http://127.0.0.1:12315/api"
+TOKEN_FILE = os.path.expanduser("~/.config/quickshell/logseq-token")
+DEFAULT_GRAPH = "hi"            # used for logseq:// links while Logseq is not running
+STATUS_PROP = "logseq.property/status"
+UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+MARKER_RE = re.compile(r"^(TODO|DOING|NOW|LATER|WAITING|DONE|CANCELED|CANCELLED)\s+")
+FILE_OPEN = {"TODO", "DOING", "NOW", "LATER", "WAITING"}
+
+
+class ApiError(Exception):
+    pass
+
+
+def out(obj):
+    sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
+    sys.stdout.flush()
+
+
+def fail(err, **extra):
+    out(dict({"ok": False, "error": err}, **extra))
+    sys.exit(0)
+
+
+# ------------------------------------------------------------------ token / transport
+
+def read_token(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            tok = f.read().strip()
+        if tok:
+            return tok
+    except OSError:
+        pass
+    if path != TOKEN_FILE:          # explicit --token-file: no keyring fallback
+        return ""
+    try:
+        r = subprocess.run(["secret-tool", "lookup", "service", "qs-logseq"],
+                           capture_output=True, text=True, timeout=5)
+        return r.stdout.strip() if r.returncode == 0 else ""
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+class Api:
+    def __init__(self, url, token, timeout):
+        self.url, self.token, self.timeout = url, token, timeout
+
+    def call(self, method, *args):
+        body = json.dumps({"method": method, "args": list(args)}).encode()
+        req = urllib.request.Request(self.url, data=body, method="POST", headers={
+            "Content-Type": "application/json",
+            "Authorization": "Bearer " + self.token,
+        })
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as r:
+                raw = r.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as e:
+            if e.code == 401:
+                raise ApiError("unauthorized")
+            detail = ""
+            try:
+                detail = e.read().decode("utf-8", "replace")
+                j = json.loads(detail)
+                detail = j.get("message") or j.get("error") or detail
+            except Exception:
+                pass
+            raise ApiError(f"{method}: HTTP {e.code}" + (f": {str(detail)[:160]}" if detail else ""))
+        except (urllib.error.URLError, ConnectionError, TimeoutError, OSError):
+            raise ApiError("offline")
+        raw = raw.strip()
+        if raw in ("", "null", "undefined"):
+            return None
+        try:
+            res = json.loads(raw)
+        except ValueError:
+            raise ApiError(f"{method}: invalid JSON from Logseq")
+        if isinstance(res, dict) and res.get("error") and len(res) <= 3 and "uuid" not in res:
+            raise ApiError(f"{method}: {res.get('error')}")
+        return res
+
+    def q(self, query):
+        res = self.call("logseq.DB.datascriptQuery", query)
+        return res if isinstance(res, list) else []
+
+
+# ------------------------------------------------------------------ helpers
+
+def parse_day(s):
+    try:
+        return datetime.date.fromisoformat(s)
+    except (TypeError, ValueError):
+        fail("bad date, expected YYYY-MM-DD")
+
+
+def journal_day(d):
+    return d.year * 10000 + d.month * 100 + d.day
+
+
+def ordinal(n):
+    if 11 <= n % 100 <= 13:
+        return f"{n}th"
+    return f"{n}{ {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th') }"
+
+
+def default_title(d):
+    """Logseq's default journal title format, "MMM do, yyyy" (e.g. Nov 30th, 2026)."""
+    return f"{d.strftime('%b')} {ordinal(d.day)}, {d.year}"
+
+
+def link(graph, page):
+    from urllib.parse import quote
+    url = "logseq://graph/" + quote(graph or DEFAULT_GRAPH, safe="")
+    return url + ("?page=" + quote(page, safe="") if page else "")
+
+
+def get(m, *keys):
+    """First present key of a pulled entity (keys come back without namespace, either
+    kebab- or camel-cased depending on the API function)."""
+    if not isinstance(m, dict):
+        return None
+    for k in keys:
+        if k in m and m[k] is not None:
+            return m[k]
+    return None
+
+
+def kw(v):
+    """keyword value from JSON (":logseq.property/status.done") -> "logseq.property/status.done"."""
+    return v[1:] if isinstance(v, str) and v.startswith(":") else (v or "")
+
+
+def status_of(block):
+    """-> (status, db) where status is "todo" / "doing" / "done" / "canceled" / ... or None."""
+    st = get(block, ":logseq.property/status", "logseq.property/status", "status")
+    if st is not None:
+        if isinstance(st, dict):
+            ident = kw(get(st, "ident", ":db/ident", "db/ident") or "")
+            title = get(st, "title", "content", "name") or ""
+            name = ident.rsplit(".", 1)[-1] if ident else title.lower().replace(" ", "-")
+        else:
+            s = kw(str(st))
+            name = s.rsplit(".", 1)[-1] if "/" in s else s.lower().replace(" ", "-")
+        return (name or "todo"), True
+    tags = get(block, "tags") or []
+    if any(kw(get(t, "ident") or "") == "logseq.class/Task" for t in tags if isinstance(t, dict)):
+        return "todo", True                            # #Task without a stored status: default Todo
+    marker = get(block, "marker")
+    if not marker:
+        m = MARKER_RE.match(get(block, "content", "title") or "")
+        marker = m.group(1) if m else None
+    if marker:
+        return marker.lower(), False
+    return None, False
+
+
+def flatten(rows):
+    """datascriptQuery `:find (pull ...)` -> [[{..}], ...]; also accept [{..}, ...]."""
+    res = []
+    for r in rows or []:
+        if isinstance(r, list):
+            res.extend(x for x in r if isinstance(x, dict))
+        elif isinstance(r, dict):
+            res.append(r)
+    return res
+
+
+def graph_info(api):
+    g = api.call("logseq.App.getCurrentGraph") or {}
+    url = g.get("url") or ""
+    name = g.get("name") or url
+    db = url.startswith("logseq_db_")
+    if db:
+        name = url[len("logseq_db_"):]
+    return name, db
+
+
+PAGE_PULL = "[:db/id :block/uuid :block/title :block/name :block/original-name]"
+TASK_PULL = ("[:db/id :block/uuid :block/title :block/content :block/marker :block/order "
+             "{:block/tags [:db/ident]} {:logseq.property/status [:db/ident :block/title]}]")
+
+
+def find_page(api, d):
+    rows = flatten(api.q(f"[:find (pull ?p {PAGE_PULL}) :where [?p :block/journal-day {journal_day(d)}]]"))
+    return rows[0] if rows else None
+
+
+def page_title(p):
+    return get(p, "title", "original-name", "originalName", "name") or ""
+
+
+def task_rows(api, page_id, db):
+    if db:
+        q = (f"[:find (pull ?b {TASK_PULL}) :where [?b :block/page {page_id}] "
+             "(or-join [?b] [?b :logseq.property/status _] "
+             "(and [?b :block/tags ?t] [?t :db/ident :logseq.class/Task]))]")
+    else:
+        q = (f"[:find (pull ?b {TASK_PULL}) :where [?b :block/page {page_id}] [?b :block/marker ?m] "
+             '[(contains? #{"TODO" "DOING" "NOW" "LATER" "WAITING" "DONE" "CANCELED" "CANCELLED"} ?m)]]')
+    return flatten(api.q(q))
+
+
+def task_json(b, db):
+    status, _ = status_of(b)
+    status = status or "todo"
+    text = get(b, "full-title", "fullTitle", "title", "content") or ""
+    if not db:
+        text = MARKER_RE.sub("", text, count=1)
+    text = text.split("\n", 1)[0]
+    return {
+        "uuid": get(b, "uuid") or "",
+        "text": text,
+        "status": status,
+        "done": status in ("done", "canceled", "cancelled"),
+        "order": str(get(b, "order") or ""),
+        "id": get(b, "id") or 0,
+    }
+
+
+# ------------------------------------------------------------------ commands
+
+def cmd_list(api, day):
+    d = parse_day(day)
+    graph, db = graph_info(api)
+    page = find_page(api, d)
+    title = page_title(page) if page else default_title(d)
+    res = {"ok": True, "date": d.isoformat(), "graph": graph, "db": db,
+           "page": title, "exists": page is not None, "url": link(graph, title), "tasks": []}
+    if page:
+        tasks = [task_json(b, db) for b in task_rows(api, get(page, "id"), db)]
+        # outline order (fractional index strings, then entity id as tie-break)
+        tasks.sort(key=lambda t: (t["order"] == "", t["order"], t["id"]))
+        for t in tasks:
+            t.pop("order"), t.pop("id")
+        res["tasks"] = tasks
+    return res
+
+
+def cmd_add(api, day, text):
+    d = parse_day(day)
+    text = " ".join((text or "").split())
+    if not text:
+        fail("empty task")
+    graph, db = graph_info(api)
+    page = find_page(api, d)
+    if page is None:
+        if db:
+            api.call("logseq.Editor.createJournalPage", d.isoformat())
+        else:
+            api.call("logseq.Editor.createPage", default_title(d), {}, {"journal": True, "redirect": False})
+        page = find_page(api, d)
+        if page is None:
+            fail("could not create the journal page")
+    target = get(page, "uuid")
+    if db:
+        blk = api.call("logseq.Editor.appendBlockInPage", target, text)
+        uuid = get(blk, "uuid")
+        if not uuid:
+            fail("appendBlockInPage returned no block")
+        api.call("logseq.Editor.upsertBlockProperty", uuid, STATUS_PROP, "Todo")
+    else:
+        blk = api.call("logseq.Editor.appendBlockInPage", page_title(page) or target, "TODO " + text)
+        uuid = get(blk, "uuid")
+    return {"ok": True, "uuid": uuid or "", "date": d.isoformat()}
+
+
+def get_block(api, uuid):
+    if not UUID_RE.match(uuid or ""):
+        fail("bad block uuid")
+    rows = flatten(api.q(f'[:find (pull ?b {TASK_PULL}) :where [?b :block/uuid #uuid "{uuid.lower()}"]]'))
+    if not rows:
+        fail("block not found")
+    return rows[0]
+
+
+def cmd_toggle(api, uuid):
+    b = get_block(api, uuid)
+    status, db = status_of(b)
+    done = status in ("done", "canceled", "cancelled")
+    if db:
+        api.call("logseq.Editor.upsertBlockProperty", uuid, STATUS_PROP, "Todo" if done else "Done")
+        new = "todo" if done else "done"
+    else:
+        content = get(b, "content", "title") or ""
+        body = MARKER_RE.sub("", content, count=1)
+        new = "todo" if done else "done"
+        api.call("logseq.Editor.updateBlock", uuid, ("TODO " if done else "DONE ") + body)
+    return {"ok": True, "uuid": uuid, "status": new, "done": new == "done"}
+
+
+def cmd_delete(api, uuid):
+    get_block(api, uuid)
+    api.call("logseq.Editor.removeBlock", uuid)
+    return {"ok": True, "uuid": uuid}
+
+
+def cmd_days(api, month):
+    m = re.match(r"^(\d{4})-(\d{2})$", month or "")
+    if not m:
+        fail("bad month, expected YYYY-MM")
+    lo = int(m.group(1)) * 10000 + int(m.group(2)) * 100
+    graph, db = graph_info(api)
+    if db:
+        q = (f"[:find ?d ?b ?si :where [?p :block/journal-day ?d] [(> ?d {lo})] [(< ?d {lo + 99})] "
+             "[?b :block/page ?p] [?b :logseq.property/status ?s] [?s :db/ident ?si]]")
+    else:
+        q = (f"[:find ?d ?b ?si :where [?p :block/journal-day ?d] [(> ?d {lo})] [(< ?d {lo + 99})] "
+             '[?b :block/page ?p] [?b :block/marker ?si] '
+             '[(contains? #{"TODO" "DOING" "NOW" "LATER" "WAITING" "DONE" "CANCELED" "CANCELLED"} ?si)]]')
+    days = {}
+    for row in api.q(q):
+        if not isinstance(row, list) or len(row) < 3:
+            continue
+        day, st = row[0], kw(str(row[2])).rsplit(".", 1)[-1].lower()
+        e = days.setdefault(str(day), {"open": 0, "total": 0})
+        e["total"] += 1
+        if st not in ("done", "canceled", "cancelled"):
+            e["open"] += 1
+    out_days = {}
+    for k, v in days.items():
+        try:
+            out_days[datetime.date(int(k[:4]), int(k[4:6]), int(k[6:8])).isoformat()] = v
+        except ValueError:
+            pass
+    return {"ok": True, "month": month, "graph": graph, "days": out_days}
+
+
+# ------------------------------------------------------------------ main
+
+def main(argv):
+    url, token_file, timeout = DEFAULT_URL, TOKEN_FILE, 4.0
+    args = []
+    it = iter(argv)
+    for a in it:
+        if a == "--url":
+            url = next(it, url)
+        elif a == "--token-file":
+            token_file = os.path.expanduser(next(it, token_file))
+        elif a == "--timeout":
+            try:
+                timeout = float(next(it, timeout))
+            except ValueError:
+                pass
+        elif a in ("-h", "--help"):
+            print(__doc__.strip())
+            return
+        else:
+            args.append(a)
+    if not args:
+        fail("usage: qs-logseq list|add|toggle|delete|days ...")
+    cmd, rest = args[0], args[1:]
+    need = {"list": 1, "add": 2, "toggle": 1, "delete": 1, "days": 1}
+    if cmd not in need or len(rest) < need[cmd]:
+        fail("usage: qs-logseq list YYYY-MM-DD | add YYYY-MM-DD TEXT | toggle UUID | delete UUID | days YYYY-MM")
+
+    token = read_token(token_file)
+    offline_extra = {}
+    if cmd == "list":
+        d = parse_day(rest[0])
+        offline_extra = {"date": d.isoformat(), "url": link(DEFAULT_GRAPH, default_title(d))}
+    if not token:
+        fail("no-token", **offline_extra)
+    api = Api(url, token, timeout)
+    try:
+        if cmd == "list":
+            res = cmd_list(api, rest[0])
+        elif cmd == "add":
+            res = cmd_add(api, rest[0], " ".join(rest[1:]))
+        elif cmd == "toggle":
+            res = cmd_toggle(api, rest[0])
+        elif cmd == "delete":
+            res = cmd_delete(api, rest[0])
+        else:
+            res = cmd_days(api, rest[0])
+    except ApiError as e:
+        fail(str(e), **offline_extra)
+    out(res)
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1:])
+    except SystemExit:
+        raise
+    except Exception as e:     # never die without JSON
+        out({"ok": False, "error": f"{type(e).__name__}: {e}"})

@@ -1,0 +1,215 @@
+#!/usr/bin/python3 -I
+"""htop-style snapshot for the quickshell Processes card (DashProcs.qml).
+
+Usage: qs-procs [--sort cpu|mem|pid|user|time|command] [--asc] [--filter TEXT] [--limit N]
+
+Prints one JSON object: per-core CPU load, memory/swap, load average, uptime,
+task counts and the top N processes. CPU percentages are instantaneous: they are
+computed from deltas against the previous run, kept in $XDG_RUNTIME_DIR/qs-procs-<parent pid>.json
+(the very first run reports 0%). Process CPU% is htop-style (100% = one core).
+"""
+import json
+import os
+import pwd
+import sys
+import time
+
+CLK = os.sysconf("SC_CLK_TCK")
+PAGE = os.sysconf("SC_PAGE_SIZE")
+# one state file per caller, so two shells polling at different times don't skew each other
+STATE = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/tmp", f"qs-procs-{os.getppid()}.json")
+MY_UID = os.getuid()
+
+
+def read(path, mode="r"):
+    try:
+        with open(path, mode) as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def args():
+    a = {"sort": "cpu", "asc": False, "filter": "", "limit": 60}
+    argv = sys.argv[1:]
+    i = 0
+    while i < len(argv):
+        k = argv[i]
+        if k == "--asc":
+            a["asc"] = True
+        elif k in ("--sort", "--filter", "--limit") and i + 1 < len(argv):
+            i += 1
+            a[k[2:]] = int(argv[i]) if k == "--limit" else argv[i]
+        i += 1
+    return a
+
+
+def fmt_time(ticks):
+    cs = ticks * 100 // CLK
+    s, cs = divmod(cs, 100)
+    m, s = divmod(s, 60)
+    if m >= 60:
+        h, m = divmod(m, 60)
+        return f"{h}h{m:02d}:{s:02d}"
+    return f"{m}:{s:02d}.{cs:02d}"
+
+
+def main():
+    a = args()
+    now = time.monotonic()
+    try:
+        with open(STATE) as f:
+            prev = json.load(f)
+    except (OSError, ValueError):
+        prev = {}
+    dt = now - prev.get("t", now)
+
+    # --- CPU cores -----------------------------------------------------------
+    cores, core_state = [], []
+    for line in (read("/proc/stat") or "").splitlines():
+        if not line.startswith("cpu") or line.startswith("cpu "):
+            continue
+        f = list(map(int, line.split()[1:]))
+        idle, total = f[3] + f[4], sum(f[:8])
+        core_state.append([idle, total])
+    pc = prev.get("cores") or []
+    for i, (idle, total) in enumerate(core_state):
+        if i < len(pc) and total > pc[i][1]:
+            cores.append(round(100 * (1 - (idle - pc[i][0]) / (total - pc[i][1])), 1))
+        else:
+            cores.append(0.0)
+
+    # --- memory ----------------------------------------------------------------
+    mi = {}
+    for line in (read("/proc/meminfo") or "").splitlines():
+        k, _, v = line.partition(":")
+        mi[k] = int(v.split()[0]) if v.split() else 0
+    mem_total = mi.get("MemTotal", 1)
+    mem_used = mem_total - mi.get("MemAvailable", 0)
+    swap_total = mi.get("SwapTotal", 0)
+    swap_used = swap_total - mi.get("SwapFree", 0)
+
+    load = (read("/proc/loadavg") or "0 0 0").split()[:3]
+    uptime = float((read("/proc/uptime") or "0").split()[0])
+
+    # --- processes -------------------------------------------------------------
+    pticks = prev.get("procs") or {}
+    new_ticks = {}
+    users = {}
+    procs = []
+    running = threads = 0
+    flt = a["filter"].lower()
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit():
+            continue
+        st = read(f"/proc/{pid}/stat")
+        if not st:
+            continue
+        try:
+            uid = os.stat(f"/proc/{pid}").st_uid
+        except OSError:
+            continue
+        lp, rp = st.find("("), st.rfind(")")
+        comm = st[lp + 1:rp]
+        f = st[rp + 2:].split()
+        state = f[0]
+        ppid = int(f[1])
+        ticks = int(f[11]) + int(f[12])     # utime + stime
+        nthreads = int(f[17])
+        kthread = ppid == 2 or pid == "2"
+        if kthread:
+            continue                           # like htop's default: hide kernel threads
+        threads += nthreads
+        if state == "R":
+            running += 1
+        new_ticks[pid] = [ticks, f[19]]        # starttime guards against pid reuse
+        old = pticks.get(pid)
+        cpu = 0.0
+        if old and old[1] == f[19] and dt > 0:
+            cpu = round(100 * (ticks - old[0]) / CLK / dt, 1)
+        statm = read(f"/proc/{pid}/statm")
+        rss = int(statm.split()[1]) * PAGE // 1024 if statm else 0
+        procs.append([pid, uid, comm, state, ticks, cpu, rss])
+
+    tasks = len(procs)
+
+    def command(pid, comm):
+        raw = read(f"/proc/{pid}/cmdline", "rb")
+        if not raw:
+            return comm
+        argv = raw.rstrip(b"\0").split(b"\0")
+        argv = [x.decode("utf-8", "replace") for x in argv]
+        exe = argv[0]
+        # chrome-like processes rewrite argv[0] to contain the whole command line
+        if len(argv) == 1 and " " in exe and exe.startswith("/"):
+            exe, _, rest = exe.partition(" ")
+            argv = [exe, rest]
+        return " ".join([os.path.basename(exe) or exe] + argv[1:])[:240]
+
+    def user(uid):
+        if uid not in users:
+            try:
+                users[uid] = pwd.getpwuid(uid).pw_name
+            except KeyError:
+                users[uid] = str(uid)
+        return users[uid]
+
+    if flt:
+        procs = [p for p in procs if flt in p[2].lower() or flt in command(p[0], p[2]).lower()]
+
+    key = {
+        "cpu": lambda p: (p[5], p[6]),
+        "mem": lambda p: (p[6], p[5]),
+        "pid": lambda p: int(p[0]),
+        "user": lambda p: user(p[1]),
+        "time": lambda p: p[4],
+        "command": lambda p: command(p[0], p[2]).lower(),
+    }.get(a["sort"], lambda p: (p[5], p[6]))
+    procs.sort(key=key, reverse=not a["asc"])
+
+    out_procs = []
+    for pid, uid, comm, state, ticks, cpu, rss in procs[: a["limit"]]:
+        out_procs.append({
+            "pid": int(pid),
+            "user": user(uid),
+            "own": uid == MY_UID,
+            "name": comm,
+            "cmd": command(pid, comm),
+            "state": state,
+            "cpu": cpu,
+            "mem": round(100 * rss / mem_total, 1),
+            "rss": rss,
+            "time": fmt_time(ticks),
+            "ticks": ticks,
+        })
+
+    try:
+        tmp = STATE + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump({"t": now, "cores": core_state, "procs": new_ticks}, f)
+        os.replace(tmp, STATE)
+        # drop state files of callers that have exited
+        d = os.path.dirname(STATE)
+        for n in os.listdir(d):
+            if n.startswith("qs-procs-") and n.endswith(".json"):
+                owner = n[9:-5]
+                if owner.isdigit() and not os.path.exists(f"/proc/{owner}"):
+                    os.remove(os.path.join(d, n))
+    except OSError:
+        pass
+
+    json.dump({
+        "cores": cores,
+        "memTotal": mem_total, "memUsed": mem_used,
+        "swapTotal": swap_total, "swapUsed": swap_used,
+        "load": [float(x) for x in load],
+        "uptime": uptime,
+        "tasks": tasks, "threads": threads, "running": running,
+        "first": not prev,
+        "procs": out_procs,
+    }, sys.stdout, separators=(",", ":"))
+    sys.stdout.write("\n")
+
+
+if __name__ == "__main__":
+    main()
