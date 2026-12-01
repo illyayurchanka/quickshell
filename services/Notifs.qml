@@ -53,7 +53,7 @@ Singleton {
     }
 
     function showToast(n) {
-        if (Globals.dashboardOpen) return;
+        if (Globals.widgetsVisible) return;
         if (dnd && n.urgency !== NotificationUrgency.Critical) return;
         const total = n.urgency === NotificationUrgency.Critical ? toastCriticalMs : toastMs;
         for (let i = 0; i < toastModel.count; i++)
@@ -198,6 +198,6 @@ Singleton {
 
     Connections {
         target: Globals
-        function onDashboardOpenChanged() { if (Globals.dashboardOpen) root.clearToasts() }
+        function onWidgetsVisibleChanged() { if (Globals.widgetsVisible) root.clearToasts() }
     }
 }

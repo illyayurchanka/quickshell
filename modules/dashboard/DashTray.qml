@@ -38,6 +38,7 @@ DashCard {
     Connections {
         target: Globals
         function onDashboardOpenChanged() { if (Globals.dashboardOpen) brightRead.running = true }
+        function onSidebarOpenChanged() { if (Globals.sidebarOpen) brightRead.running = true }
     }
     Component.onCompleted: brightRead.running = true
 

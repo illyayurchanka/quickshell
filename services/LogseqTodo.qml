@@ -34,7 +34,7 @@ Singleton {
 
     readonly property bool connected: status === "ok"
     readonly property bool needsSetup: status === "offline" || status === "no-token" || status === "unauthorized"
-    readonly property bool active: Globals.dashboardOpen && DashState.mode === "todo"
+    readonly property bool active: Globals.widgetsVisible && DashState.mode === "todo"
 
     function parse(text) {
         const t = (text ?? "").trim();

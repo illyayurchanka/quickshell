@@ -31,6 +31,9 @@ DashCard {
         function onDashboardOpenChanged() {
             if (Globals.dashboardOpen) { Hyprland.refreshWorkspaces(); Hyprland.refreshToplevels(); }
         }
+        function onSidebarOpenChanged() {
+            if (Globals.sidebarOpen) { Hyprland.refreshWorkspaces(); Hyprland.refreshToplevels(); }
+        }
     }
 
     function appIcon(tl) {

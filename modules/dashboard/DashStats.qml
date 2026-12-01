@@ -49,7 +49,7 @@ DashCard {
     Timer {
         interval: 2000
         repeat: true
-        running: Globals.dashboardOpen
+        running: Globals.widgetsVisible
         triggeredOnStart: true
         onTriggered: {
             statFile.reload();

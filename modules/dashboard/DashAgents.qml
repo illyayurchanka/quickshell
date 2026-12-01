@@ -78,7 +78,7 @@ DashCard {
                         radius: Theme.radius
                         color: root.stateColor(row.agent.state)
                         SequentialAnimation on opacity {
-                            running: row.busy && Globals.dashboardOpen
+                            running: row.busy && Globals.widgetsVisible
                             loops: Animation.Infinite
                             alwaysRunToEnd: true
                             NumberAnimation { to: 0.3; duration: 900; easing.type: Easing.InOutSine }

@@ -48,7 +48,7 @@ Scope {
             id: body
             anchors.centerIn: parent
             width: Math.min(1080, win.width - 24)
-            height: Math.min(460, win.height - Theme.barHeight - 20)
+            height: Math.min(360, win.height - Theme.barHeight - 20)
             active: Globals.settingsOpen
             onCloseRequested: Globals.settingsOpen = false
         }

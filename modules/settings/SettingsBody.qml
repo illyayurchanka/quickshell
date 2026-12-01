@@ -9,7 +9,6 @@ import Quickshell.Networking
 import Quickshell.Bluetooth
 import Quickshell.Services.UPower
 import Quickshell.Services.Pipewire
-import "../../assets/ascii-cat.js" as AsciiCat
 import qs.common
 import qs.modules.settings.parts
 
@@ -18,9 +17,9 @@ import qs.modules.settings.parts
 //
 //   [1] frame: neon edge, corner brackets, notches   [2] glitch title + workspace chips
 //   [3] status ticker   [4] close
-//   [5] POWER.CORE  [6] ascii cat (text, no bg)  [7] battery stats  [8] power profiles
-//   [9] AUDIO.MATRIX  [10] OUT/MIC/LUX sliders  [11] sink/source dropdowns  [12] per-app mixer
-//   [13] LINK.GRID  [14-16] WIFI/BT/AUD tiles  [17] networks / devices list
+//   [5] POWER.CORE  [6] power profiles   (ascii cat + wave deck: on file, not shown)
+//   [7] AUDIO.MATRIX  [8] OUT/MIC/LUX sliders  [9] sink/source dropdowns  [10] per-app mixer
+//   [11] battery stats  [12] LINK.GRID  [13] WIFI/BT tiles  [14] networks / devices list
 //   [18] sys.log line
 Item {
     id: root
@@ -35,7 +34,7 @@ Item {
     function playGlitch() { glitchAnim.restart() }
 
     implicitWidth: 1080
-    implicitHeight: 460
+    implicitHeight: 360
 
     // ---------------- glyphs (Symbols Nerd Font, Material Design range) ----------------
     QtObject {
@@ -552,30 +551,6 @@ Item {
                     Layout.fillWidth: true
                     Layout.preferredHeight: 28
                     spacing: 14
-                    // [7] battery stats, top-left
-                    GridLayout {   // TO FULL · RATE · HLTH
-                        Layout.alignment: Qt.AlignVCenter
-                        columns: 3
-                        columnSpacing: 16
-                        rowSpacing: 0
-                        Metric {
-                            Layout.fillWidth: false
-                            k: root.charging ? "TO FULL" : "LEFT"
-                            v: root.rangeText
-                        }
-                        Metric {
-                            Layout.fillWidth: false
-                            k: "RATE"
-                            v: `${Math.abs(root.bat?.changeRate ?? 0).toFixed(1)} W`
-                            vColor: root.charging ? Theme.neonCyan : Theme.fg
-                        }
-                        Metric {
-                            Layout.fillWidth: false
-                            k: "HLTH"
-                            v: isNaN(root.batHealth) ? "--" : `${root.batHealth.toFixed(0)}%`
-                            vColor: root.batHealth < 80 ? Theme.warn : Theme.fg
-                        }
-                    }
                     Item {
                         Layout.fillWidth: true
                         implicitHeight: 24
@@ -697,56 +672,7 @@ Item {
                         spacing: 8
 
 
-                        // [6] core visualiser: the ASCII cat dancing straight on the glass (assets/ascii-cat.js)
-                        Item {
-                            id: coreVis
-                            Layout.fillWidth: true
-                            Layout.fillHeight: true
-                            Layout.minimumHeight: 110
-                            Layout.topMargin: 2
-                            clip: true
-
-                            property int frame: 0
-                            // vertical squash of the glyph grid: lower = wider cat
-                            // (0.80 = terminal-true proportions, 0.42 = spans the full column width)
-                            property real artLineHeight: 0.82
-
-                            // Iosevka is monospace, so one glyph advance sizes the whole grid
-                            TextMetrics {
-                                id: glyphM
-                                font.family: Theme.font
-                                font.pixelSize: 100
-                                text: "X"
-                            }
-                            readonly property real glyphEm: Math.max(0.1, glyphM.advanceWidth / 100)
-                            readonly property real byWidth: width / (AsciiCat.cols * glyphEm)
-                            readonly property real lineEm: Math.max(0.5, glyphM.height / 100)   // font's natural line height per px
-                            readonly property real byHeight: height / (AsciiCat.rows * artLineHeight * lineEm)
-                            // fraction of the available box the cat may fill
-                            property real artScale: 0.92
-                            readonly property real artSize: Math.max(1, Math.min(byWidth, byHeight) * artScale)
-
-                            Text {
-                                anchors.fill: parent
-                                text: AsciiCat.frames[coreVis.frame % AsciiCat.frames.length]
-                                color: Qt.alpha(Theme.accent, 0.92)
-                                font.family: Theme.font
-                                font.pixelSize: coreVis.artSize
-                                lineHeight: coreVis.artLineHeight
-                                lineHeightMode: Text.ProportionalHeight
-                                wrapMode: Text.NoWrap
-                                horizontalAlignment: Text.AlignHCenter
-                                verticalAlignment: Text.AlignVCenter
-                            }
-                            Timer {
-                                interval: AsciiCat.delay
-                                running: root.active
-                                repeat: true
-                                onTriggered: coreVis.frame++
-                            }
-                        }
-
-                        // [8] power profiles
+                        // [6] power profiles
                         SubHeading { text: "PWR.PROFILE" }
                         RowLayout {
                             Layout.fillWidth: true
@@ -886,7 +812,31 @@ Item {
                                 }
                             }
                         }
-                        WaveDeck { body: root; Layout.topMargin: 6 }
+                        // [11] battery stats (moved from the header)
+                        GridLayout {
+                            Layout.topMargin: 6
+                            Layout.alignment: Qt.AlignHCenter
+                            columns: 3
+                            columnSpacing: 16
+                            rowSpacing: 0
+                            Metric {
+                                Layout.fillWidth: false
+                                k: root.charging ? "TO FULL" : "LEFT"
+                                v: root.rangeText
+                            }
+                            Metric {
+                                Layout.fillWidth: false
+                                k: "RATE"
+                                v: `${Math.abs(root.bat?.changeRate ?? 0).toFixed(1)} W`
+                                vColor: root.charging ? Theme.neonCyan : Theme.fg
+                            }
+                            Metric {
+                                Layout.fillWidth: false
+                                k: "HLTH"
+                                v: isNaN(root.batHealth) ? "--" : `${root.batHealth.toFixed(0)}%`
+                                vColor: root.batHealth < 80 ? Theme.warn : Theme.fg
+                            }
+                        }
                     }
 
                     Item { implicitWidth: 1; Layout.fillHeight: true }   // column gap (no divider line)

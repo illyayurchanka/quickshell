@@ -22,6 +22,14 @@ Singleton {
     // (`qs ipc call bar ...`, bound to 4-finger swipes in hyprland.lua)
     signal barRequest(string action)
 
+    // left-side panel (SidePanel.qml): compact hub with the mini cards + calendar on the
+    // left and the notifications / mail / agents / todo views in the centre; toggled with
+    // `qs ipc call sidepanel ...` (SUPER+A in hyprland.lua)
+    property bool sidebarOpen: false
+    // true while the dashboard OR the sidebar is shown: services and animations that
+    // serve both run then (Notifs, GmailFeed, AgentsFeed, LogseqTodo, the clock, ...)
+    readonly property bool widgetsVisible: dashboardOpen || sidebarOpen
+
     // real htop over the procs card (HtopDock.qml): the card's content area in global
     // layout pixels (set by DashProcs.qml) and whether the terminal window is mapped
     property rect htopRect: Qt.rect(0, 0, 0, 0)

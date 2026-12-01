@@ -10,7 +10,7 @@ import qs.services
 DashCard {
     id: root
 
-    SystemClock { id: clock; precision: SystemClock.Seconds; enabled: Globals.dashboardOpen }
+    SystemClock { id: clock; precision: SystemClock.Seconds; enabled: Globals.widgetsVisible }
 
     readonly property date today: clock.date
     property int viewYear: today.getFullYear()
@@ -42,14 +42,19 @@ DashCard {
     }
 
     // "YYYY-MM" of the month on screen: fetch its task days for the dots
-    readonly property string monthKey: `${viewYear}-${String(viewMonth + 1).padStart(2, "0")}`
-    onMonthKeyChanged: if (Globals.dashboardOpen) LogseqTodo.loadMonth(monthKey, false)
-    Component.onCompleted: if (Globals.dashboardOpen) LogseqTodo.loadMonth(monthKey, true)
+    readonly property string monthKey: `${viewYear}-${String(viewMonth + 1).padStart(2, 0)}`
+    onMonthKeyChanged: if (Globals.widgetsVisible) LogseqTodo.loadMonth(monthKey, false)
+    Component.onCompleted: if (Globals.dashboardOpen || Globals.sidebarOpen) LogseqTodo.loadMonth(monthKey, true)
 
     Connections {
         target: Globals
         function onDashboardOpenChanged() {
             if (!Globals.dashboardOpen) return;
+            root.resetView();
+            LogseqTodo.loadMonth(root.monthKey, true);
+        }
+        function onSidebarOpenChanged() {
+            if (!Globals.sidebarOpen) return;
             root.resetView();
             LogseqTodo.loadMonth(root.monthKey, true);
         }

@@ -50,7 +50,7 @@ DashCard {
     Timer {
         interval: 1000
         repeat: true
-        running: Globals.dashboardOpen && (root.player?.isPlaying ?? false)
+        running: Globals.widgetsVisible && (root.player?.isPlaying ?? false)
         triggeredOnStart: true
         onTriggered: root.player?.positionChanged()
     }
@@ -100,7 +100,7 @@ DashCard {
             fillMode: Image.PreserveAspectCrop
             sourceSize: Qt.size(128, 128)
             asynchronous: true
-            layer.enabled: Globals.dashboardOpen && status === Image.Ready
+            layer.enabled: Globals.widgetsVisible && status === Image.Ready
             layer.effect: MultiEffect {
                 blurEnabled: true
                 blur: 1.0

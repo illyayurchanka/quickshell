@@ -161,13 +161,13 @@ Singleton {
     Timer {
         interval: 120000
         repeat: true
-        running: Globals.dashboardOpen
+        running: Globals.widgetsVisible
         onTriggered: root.refresh()
     }
     Connections {
         target: Globals
         function onDashboardOpenChanged() {
-            if (Globals.dashboardOpen && Date.now() - root.lastFetch > 60000) root.refresh();
+            if (Globals.widgetsVisible && Date.now() - root.lastFetch > 60000) root.refresh();
         }
     }
 }

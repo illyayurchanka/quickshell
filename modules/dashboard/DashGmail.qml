@@ -61,7 +61,7 @@ DashCard {
     Timer {
         interval: 30000
         repeat: true
-        running: Globals.dashboardOpen
+        running: Globals.widgetsVisible
         triggeredOnStart: true
         onTriggered: root.nowMs = Date.now()
     }

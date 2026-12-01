@@ -11,6 +11,7 @@ import qs.modules.notifications
 import qs.modules.osd
 import qs.modules.screenshot
 import qs.modules.settings
+import qs.modules.sidepanel
 import qs.modules.wallpaper
 import qs.services
 
@@ -24,6 +25,7 @@ ShellRoot {
 
     Launcher {}
     SettingsPanel {}
+    SidePanel {}
     Dashboard {}
     Screenshot {}   // region picker for ~/.local/bin/qs-screenshot
     ChessBoard {}

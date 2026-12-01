@@ -62,7 +62,7 @@ DashCard {
                     radius: Theme.radius
                     color: Theme.accent
                     SequentialAnimation on opacity {
-                        running: mini.pulse && Globals.dashboardOpen
+                        running: mini.pulse && Globals.widgetsVisible
                         loops: Animation.Infinite
                         alwaysRunToEnd: true
                         NumberAnimation { to: 0.3; duration: 900; easing.type: Easing.InOutSine }
