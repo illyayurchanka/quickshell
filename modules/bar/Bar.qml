@@ -21,13 +21,26 @@ PanelWindow {
     WlrLayershell.namespace: "qs-bar"
     color: "transparent"
 
+    // invisible hover zone in the top-left corner: the pill is hidden until the pointer gets
+    // near it (or it is opened by F12 / the touchpad swipe / the panels, see BarPill)
+    Item {
+        id: hotZone
+        width: pill.x + pill.collapsedWidth + 36
+        height: bar.implicitHeight
+        HoverHandler { id: hotHover }
+    }
+
     BarPill {
         id: pill
         x: 8
         y: 6
+        near: hotHover.hovered
     }
 
-    // only the pill takes input; Region tracks the item's geometry, so the mask follows the
-    // pill's animated width. The rest of the strip is click-through.
-    mask: Region { item: pill }
+    // only the hover zone and the pill take input; Region tracks the items' geometry, so the
+    // mask follows the pill's animated width. The rest of the strip is click-through.
+    mask: Region {
+        item: hotZone
+        Region { item: pill }
+    }
 }

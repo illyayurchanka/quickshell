@@ -11,6 +11,8 @@ import qs.common
 // A second gear click collapses it; it also collapses by itself after ~6s without hover,
 // but stays open while the control panel or the widgets workspace is shown.
 // Battery below 40% is always flagged by a tinted dot on the gear.
+// Hidden (faded out) unless it is open, the pointer is near the top-left corner (`near`, from
+// Bar.qml's hover zone) or on the pill, or the battery is critical (below 15%).
 // Its width animates; Bar.qml's input mask follows this item, so it tracks the animation.
 Item {
     id: bar
@@ -22,6 +24,10 @@ Item {
     property bool open: false               // user-expanded (gear click)
     readonly property bool pinned: Globals.settingsOpen || Globals.dashboardOpen
     readonly property bool expanded: open || pinned
+    property bool near: false               // pointer in Bar.qml's corner hover zone
+    readonly property bool shown: expanded || near || pillHover.hovered || (hasBattery && batPct < 15)
+    opacity: shown ? 1 : 0
+    Behavior on opacity { NumberAnimation { duration: shown ? 140 : 260; easing.type: Easing.OutCubic } }
     // after the panel / widgets close, linger open and auto-collapse like a click-open
     onPinnedChanged: if (pinned) open = true
 
