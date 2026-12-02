@@ -5,12 +5,15 @@ import qs.common
 import qs.services
 
 // Big clock, date and a month calendar (Monday first, ISO week numbers). Clicking a day
-// opens its Logseq to-dos in the stage (DashState.openTodo); the selected day is outlined
+// opens its Logseq to-dos in the sidebar's stage (DashState.openTodo); the selected day is outlined
 // and days with tasks get a dot (LogseqTodo.monthDays).
 DashCard {
     id: root
 
-    SystemClock { id: clock; precision: SystemClock.Seconds; enabled: Globals.widgetsVisible }
+    // calendar-only variant (SidePanel.qml): hides the big clock and the date line
+    property bool clockless: false
+
+    SystemClock { id: clock; precision: SystemClock.Seconds; enabled: Globals.sidebarOpen }
 
     readonly property date today: clock.date
     property int viewYear: today.getFullYear()
@@ -43,16 +46,11 @@ DashCard {
 
     // "YYYY-MM" of the month on screen: fetch its task days for the dots
     readonly property string monthKey: `${viewYear}-${String(viewMonth + 1).padStart(2, 0)}`
-    onMonthKeyChanged: if (Globals.widgetsVisible) LogseqTodo.loadMonth(monthKey, false)
-    Component.onCompleted: if (Globals.dashboardOpen || Globals.sidebarOpen) LogseqTodo.loadMonth(monthKey, true)
+    onMonthKeyChanged: if (Globals.sidebarOpen) LogseqTodo.loadMonth(monthKey, false)
+    Component.onCompleted: if (Globals.sidebarOpen) LogseqTodo.loadMonth(monthKey, true)
 
     Connections {
         target: Globals
-        function onDashboardOpenChanged() {
-            if (!Globals.dashboardOpen) return;
-            root.resetView();
-            LogseqTodo.loadMonth(root.monthKey, true);
-        }
         function onSidebarOpenChanged() {
             if (!Globals.sidebarOpen) return;
             root.resetView();
@@ -66,12 +64,13 @@ DashCard {
         spacing: 0
         clip: true
         // the calendar only when there's room for it; week numbers only when wide enough
-        readonly property bool showCal: height - timeRow.implicitHeight - dateText.implicitHeight >= 215
+        readonly property bool showCal: root.clockless || height - timeRow.implicitHeight - dateText.implicitHeight >= 215
         readonly property bool showWeeks: width >= 240
 
         // ---- time ----
         RowLayout {
             id: timeRow
+            visible: !root.clockless
             spacing: 6
             Text {
                 text: Qt.formatDateTime(root.today, "HH:mm")
@@ -93,6 +92,7 @@ DashCard {
         }
         Text {
             id: dateText
+            visible: !root.clockless
             Layout.topMargin: -4
             Layout.fillWidth: true
             elide: Text.ElideRight
@@ -103,7 +103,7 @@ DashCard {
         }
 
         Rectangle {
-            visible: col.showCal
+            visible: !root.clockless && col.showCal
             Layout.fillWidth: true
             Layout.topMargin: 16
             Layout.bottomMargin: 12

@@ -2,13 +2,12 @@ pragma Singleton
 import QtQuick
 import Quickshell
 
-// What the centre "stage" panel of the widgets workspace shows (DashStage.qml):
-//   "idle"           empty (reserved for a future animated character)
+// What the sidebar's centre "stage" shows (SidePanel.qml):
+//   "idle"           nothing
 //   "todo"           Logseq to-dos of `todoDate` (clicking a day in the calendar)
-//   "gmail" | "agents" | "notifications"   full view of that widget (the minimal cards
-//                    in the left column open / close these)
-// Escape (DashGrid), the stage's close button and clicking the active card again go
-// back to "idle"; leaving the widgets workspace keeps the mode.
+//   "gmail" | "agents" | "notifications"   full view of that feed (the counters at the
+//                    top open / close these; clicking the active one again goes back to idle)
+// Closing the sidebar keeps the mode.
 Singleton {
     id: root
 

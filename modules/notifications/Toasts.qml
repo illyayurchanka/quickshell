@@ -5,11 +5,11 @@ import Quickshell.Hyprland
 import qs.common
 import qs.services
 
-// Notification popups, top right of the focused screen (hidden while the dashboard is open).
+// Notification popups, top right of the focused screen (hidden while the sidebar is open).
 Scope {
     PanelWindow {
         id: win
-        visible: Notifs.toastModel.count > 0 && !Globals.dashboardOpen
+        visible: Notifs.toastModel.count > 0 && !Globals.sidebarOpen
         screen: Quickshell.screens.find(s => s.name === Hyprland.focusedMonitor?.name) ?? Quickshell.screens[0]
 
         anchors { top: true; right: true }

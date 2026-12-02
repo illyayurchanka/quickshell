@@ -12,7 +12,7 @@ DashCard {
     title: "Gmail"
     glyph: Icons.gmail
 
-    // fetch state lives in the GmailFeed singleton (shared with DashMiniGmail.qml)
+    // fetch state lives in the GmailFeed singleton (shared with the sidebar counter)
     // the selected account's inbox (several accounts: chosen with the chips above the list)
     readonly property string account: GmailFeed.current
     readonly property string inboxUrl: GmailFeed.currentInboxUrl
@@ -34,11 +34,11 @@ DashCard {
     function open(url) {
         Quickshell.execDetached(["xdg-open", url]);
         // jump to the browser window's workspace (not back to the one we came from);
-        // no browser window yet: just leave the widgets workspace, it opens a new one there
+        // no browser window yet: just close the sidebar, the browser opens a new one
         const ok = GmailFeed.browserEntry !== "" && AppFocus.focusApp(
             { desktopEntry: GmailFeed.browserEntry },
-            found => { if (!found) Globals.dashboardRequest("close"); });
-        if (!ok) Globals.dashboardRequest("close");
+            found => { if (!found) Globals.sidebarOpen = false; });
+        if (!ok) Globals.sidebarOpen = false;
     }
 
     readonly property var dayNames: ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
@@ -61,7 +61,7 @@ DashCard {
     Timer {
         interval: 30000
         repeat: true
-        running: Globals.widgetsVisible
+        running: Globals.sidebarOpen
         triggeredOnStart: true
         onTriggered: root.nowMs = Date.now()
     }

@@ -16,8 +16,12 @@ Scope {
         function toggle(): void { Globals.settingsOpen = !Globals.settingsOpen }
         function open(): void { Globals.settingsOpen = true }
         function close(): void { Globals.settingsOpen = false }
-        // open on a detail page: wifi | bt | audio
-        function openPage(page: string): void { body.page = page; Globals.settingsOpen = true }
+        // open on a section: wifi | bt (connection) | audio | battery
+        function openPage(page: string): void {
+            if (page === "wifi" || page === "bt") body.page = page;
+            body.section = page === "audio" ? "audio" : page === "battery" ? "battery" : "connection";
+            Globals.settingsOpen = true;
+        }
     }
 
     // only one overlay at a time
@@ -47,8 +51,8 @@ Scope {
         SettingsBody {
             id: body
             anchors.centerIn: parent
-            width: Math.min(1080, win.width - 24)
-            height: Math.min(360, win.height - Theme.barHeight - 20)
+            width: Math.min(600, win.width - 24)
+            height: Math.min(380, win.height - Theme.barHeight - 20)
             active: Globals.settingsOpen
             onCloseRequested: Globals.settingsOpen = false
         }

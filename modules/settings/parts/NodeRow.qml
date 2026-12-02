@@ -22,7 +22,7 @@ Rectangle {
     property bool leadSlot: false        // reserve a fixed column left of the title for `lead`
     property var lead: null              // { t: "LOCK", c: color } shown in that column
     property bool highlighted: false
-    property real tailWidth: 0           // > 0: fixed column for tags + trailing buttons, right-aligned
+    property real tailWidth: 0           // > 0: fixed column for tags + trailing buttons
     default property alias trailing: nrTrail.data
     signal clicked()
     implicitHeight: 26
@@ -73,19 +73,16 @@ Rectangle {
             }
         }
         Label {
-            Layout.fillWidth: true
             text: nr.title
             color: nr.highlighted ? Theme.fg : Qt.alpha(Theme.fg, 0.85)
             font.bold: nr.highlighted
             font.pixelSize: Theme.fontSize - 1
         }
-        RowLayout {   // tags + trailing buttons, flush right (fixed width when tailWidth is set)
+        RowLayout {   // tags + trailing buttons, follow the title
             spacing: 4   // same gap as inside nrTrail, so a tag and a button line up before the trash
-            Layout.fillWidth: false   // the spacer below must not make the column greedy
             Layout.preferredWidth: nr.tailWidth > 0 ? nr.tailWidth : implicitWidth
             Layout.minimumWidth: Layout.preferredWidth
             Layout.maximumWidth: Layout.preferredWidth
-            Item { Layout.fillWidth: true; visible: nr.tailWidth > 0 }   // push contents right
             Repeater {
                 model: nr.tags
                 delegate: Tag {

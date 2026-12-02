@@ -12,7 +12,7 @@ DashCard {
     title: "Agents"
     glyph: Icons.robot
 
-    // data + polling live in the AgentsFeed singleton (shared with DashMiniAgents.qml)
+    // data + polling live in the AgentsFeed singleton (shared with the sidebar counter)
     readonly property var agents: AgentsFeed.agents
     readonly property var byId: AgentsFeed.byId
     function focusAgent(pid) { AgentsFeed.focusAgent(pid) }
@@ -78,7 +78,7 @@ DashCard {
                         radius: Theme.radius
                         color: root.stateColor(row.agent.state)
                         SequentialAnimation on opacity {
-                            running: row.busy && Globals.widgetsVisible
+                            running: row.busy && Globals.sidebarOpen
                             loops: Animation.Infinite
                             alwaysRunToEnd: true
                             NumberAnimation { to: 0.3; duration: 900; easing.type: Easing.InOutSine }

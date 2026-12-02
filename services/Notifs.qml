@@ -6,9 +6,9 @@ import Quickshell.Services.Notifications
 import qs.common
 
 // Session notification daemon (owns org.freedesktop.Notifications).
-// Instantiated from shell.qml at startup so it runs while the dashboard is closed.
-//  - history:  every tracked notification, newest first (dashboard list)
-//  - toasts:   short popups (Toasts.qml) while the dashboard is closed and DND is off
+// Instantiated from shell.qml at startup so it runs while the sidebar is closed.
+//  - history:  every tracked notification, newest first (sidebar list)
+//  - toasts:   short popups (Toasts.qml) while the sidebar is closed and DND is off
 Singleton {
     id: root
 
@@ -53,7 +53,7 @@ Singleton {
     }
 
     function showToast(n) {
-        if (Globals.widgetsVisible) return;
+        if (Globals.sidebarOpen) return;
         if (dnd && n.urgency !== NotificationUrgency.Critical) return;
         const total = n.urgency === NotificationUrgency.Critical ? toastCriticalMs : toastMs;
         for (let i = 0; i < toastModel.count; i++)
@@ -198,6 +198,6 @@ Singleton {
 
     Connections {
         target: Globals
-        function onWidgetsVisibleChanged() { if (Globals.widgetsVisible) root.clearToasts() }
+        function onSidebarOpenChanged() { if (Globals.sidebarOpen) root.clearToasts() }
     }
 }

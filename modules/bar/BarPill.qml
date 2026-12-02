@@ -3,15 +3,16 @@ import QtQuick.Layouts
 import Quickshell
 import Quickshell.Io
 import Quickshell.Services.UPower
+import Quickshell.Services.Pipewire
 import qs.common
 
 // The bar's glass pill (used by Bar.qml; also loaded standalone by the dev test window).
 // Resting state is just the Framework gear. Clicking the gear spins it and slides the pill
 // open to the right:
 //   [ gear | date + time | cpu | ram | battery % (below 40%) | control panel ]
-// Unfolds to a fixed width; the cpu / ram segments stretch to fill whatever is left.
+// Unfolds to a fixed width; equal flexible gaps spread cpu / ram / battery / volume evenly.
 // A second gear click collapses it; it also collapses by itself after ~6s without hover,
-// but stays open while the control panel or the widgets workspace is shown.
+// but stays open while the sidebar is open.
 // Battery below 40% is always flagged by a tinted dot on the gear.
 // Hidden (faded out) unless it is open, the pointer is near the top-left corner (`near`, from
 // Bar.qml's hover zone) or on the pill, or the battery is critical (below 15%).
@@ -24,14 +25,14 @@ Item {
 
     // ---- expand / collapse ----
     property bool open: false               // user-expanded (gear click)
-    readonly property bool pinned: Globals.settingsOpen || Globals.dashboardOpen
+    readonly property bool pinned: Globals.sidebarOpen
     readonly property bool expanded: open || pinned
     property bool near: false               // pointer in Bar.qml's corner hover zone
     // stays visible while the width is still animating closed, so it slides back to the
     // gear first and only then fades out
     readonly property bool collapsing: width > collapsedWidth + 0.5
 
-    // cpu / ram usage, read from /proc only while the pill is open (same math as DashStats)
+    // cpu / ram usage, read from /proc only while the pill is open
     property real cpu: 0            // 0..1
     property var lastCpu: null      // [idle, total]
     property real memPct: 0         // 0..1
@@ -59,6 +60,11 @@ Item {
     Timer { id: gestureHold; interval: 4000 }
     Connections {
         target: Globals
+        // collapse in step with the side panel's slide-out (same 460 ms OutCubic),
+        // instead of lingering until the auto-collapse timer fires
+        function onSidebarOpenChanged() {
+            if (!Globals.sidebarOpen) bar.open = false
+        }
         function onBarRequest(action) {
             const want = action === "toggle" ? !bar.expanded : action === "open"
             if (want) { bar.open = true; gestureHold.restart() }
@@ -107,6 +113,13 @@ Item {
     readonly property bool batShown: hasBattery                 // % always shown in the pill
     readonly property color batTint: batPct < 15 ? Theme.error : Theme.warn
 
+    // audio readout for the expanded pill
+    readonly property bool sinkMuted: Pipewire.defaultAudioSink?.audio?.muted ?? false
+    readonly property real volPct: {
+        const a = Pipewire.defaultAudioSink?.audio;
+        return a && !a.muted ? Math.round(a.volume * 100) : 0;
+    }
+
     // one clickable part of the pill, with its own hover / active highlight
     component Segment: Rectangle {
         id: seg
@@ -114,6 +127,7 @@ Item {
         property bool interactive: true
         property bool tappable: interactive
         property int pad: 8
+        property int gap: 8                     // icon ↔ value
         default property alias content: segRow.data
         signal clicked()
 
@@ -135,7 +149,7 @@ Item {
         RowLayout {
             id: segRow
             anchors.centerIn: parent
-            spacing: 6
+            spacing: seg.gap
         }
     }
     component Divider: Rectangle {
@@ -146,7 +160,7 @@ Item {
 
     height: bar.pillHeight
     readonly property real collapsedWidth: gearSeg.implicitWidth + 2 * bar.inset
-    readonly property int expandedWidth: 300
+    readonly property int expandedWidth: 360   // same width as the sidebar (SidePanel.qml)
     width: bar.expanded ? expandedWidth : collapsedWidth
     Behavior on width { NumberAnimation { duration: 460; easing.type: Easing.OutCubic } }
 
@@ -169,7 +183,7 @@ Item {
             x: bar.inset
             width: parent.width - 2 * bar.inset
             anchors.verticalCenter: parent.verticalCenter
-            spacing: 2
+            spacing: 6
 
             // ---- Framework gear: expand / collapse ----
             Segment {
@@ -208,17 +222,17 @@ Item {
 
             // ---- revealed when expanded ----
             RowLayout {
-                spacing: 2
+                spacing: 6
                 opacity: bar.expanded ? 1 : 0
                 enabled: bar.expanded
                 Behavior on opacity { NumberAnimation { duration: bar.expanded ? 320 : 160 } }
 
                 Divider {}
 
-                // clock: widgets workspace
+                // clock: toggles the sidebar (SidePanel.qml)
                 Segment {
-                    active: Globals.dashboardOpen
-                    onClicked: Globals.dashboardRequest("toggle")
+                    active: Globals.sidebarOpen
+                    onClicked: Globals.sidebarOpen = !Globals.sidebarOpen
 
                     SystemClock { id: clock; precision: SystemClock.Minutes }
                     Text {
@@ -236,10 +250,12 @@ Item {
                     }
                 }
 
-                // cpu / ram usage: stretches to fill the unfolded pill
+                Item { Layout.fillWidth: true }   // equal gaps between the stats
+                // cpu / ram usage
                 Segment {
-                    Layout.fillWidth: true
                     interactive: false
+                    pad: 0
+                    gap: 4
                     Text {
                         text: Icons.chip
                         color: bar.cpuHot ? bar.batTint : Theme.fgDim
@@ -254,9 +270,11 @@ Item {
                         font.bold: true
                     }
                 }
+                Item { Layout.fillWidth: true }   // equal gaps between the stats
                 Segment {
-                    Layout.fillWidth: true
                     interactive: false
+                    pad: 0
+                    gap: 4
                     Text {
                         text: Icons.memory
                         color: bar.ramHot ? bar.batTint : Theme.fgDim
@@ -272,11 +290,13 @@ Item {
                     }
                 }
 
-                // battery percentage: only when it matters
+                Item { Layout.fillWidth: true; visible: bar.batShown }
+                // battery percentage
                 Segment {
                     visible: bar.batShown
                     interactive: false
-                    pad: 4
+                    pad: 0
+                    gap: 4
                     Text {
                         text: Icons.battery(bar.batPct, !UPower.onBattery)
                         color: bar.batLow ? bar.batTint : Theme.fg
@@ -292,6 +312,28 @@ Item {
                     }
                 }
 
+                Item { Layout.fillWidth: true }   // equal gaps between the stats
+                // volume: percentage of the default sink, muted shows the muted icon
+                Segment {
+                    interactive: false
+                    pad: 0
+                    gap: 4
+                    Text {
+                        text: bar.sinkMuted ? Icons.volumeMute : Icons.volume
+                        color: Theme.fgDim
+                        font.family: Theme.iconFont
+                        font.pixelSize: Theme.fontSize
+                    }
+                    Text {
+                        text: Math.round(bar.volPct) + "%"
+                        color: Theme.fg
+                        font.family: Theme.font
+                        font.pixelSize: Theme.fontSize - 1
+                        font.bold: true
+                    }
+                }
+
+                Item { Layout.fillWidth: true }   // equal gaps between the stats
                 // control panel
                 Segment {
                     pad: 4

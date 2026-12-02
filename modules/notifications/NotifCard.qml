@@ -6,7 +6,7 @@ import Quickshell.Services.Notifications
 import qs.common
 import qs.services
 
-// One notification: used by the popup toasts and the dashboard history.
+// One notification: used by the popup toasts and the sidebar's history.
 Rectangle {
     id: card
 
@@ -33,7 +33,7 @@ Rectangle {
         anchors.fill: parent
         z: -1
         // toasts: floating glass blurred by Hyprland (qs-toasts layer rule);
-        // dashboard history: a lighter inner tile on the DashCard glass
+        // sidebar history: a lighter inner tile
         fill: card.raised ? Theme.glassFillStrong : Theme.glassInner
         tint: hover.hovered ? Theme.glassHover : "transparent"
         edge: card.critical ? Qt.alpha(Theme.error, 0.8) : (card.raised ? Theme.glassEdge : Theme.glassInnerBorder)

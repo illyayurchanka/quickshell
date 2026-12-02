@@ -39,6 +39,9 @@ Singleton {
     // full-screen layer backdrops (launcher): below the blur threshold, so not blurred
     readonly property color glassBackdrop:    Qt.rgba(0, 0, 0, 0.22)
 
+    // side panel body: opaque dark fill matched to the mockup
+    readonly property color panelFill:        "#121018"
+
     // ---- control center: liquid glass + spacecraft HUD (SettingsBody.qml) ----
     // Same glass language as the widgets hub: a translucent body (alpha above Hyprland's
     // 0.35 blur threshold, so the desktop behind is blurred), thin white rims and

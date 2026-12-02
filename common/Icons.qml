@@ -2,7 +2,7 @@ pragma Singleton
 import QtQuick
 import Quickshell
 
-// Nerd Font (Material Design range) glyphs shared by the bar, dashboard and toasts.
+// Nerd Font (Material Design range) glyphs shared by the bar, sidebar and toasts.
 // Use with font.family: Theme.iconFont.
 Singleton {
     function g(cp) { return String.fromCodePoint(cp) }
@@ -58,24 +58,8 @@ Singleton {
     readonly property string openInNew:   g(0xF03CC)
     readonly property string copy:        g(0xF018F)
     readonly property string check:       g(0xF012C)
-    // widgets layout editor
-    readonly property string pencil:      g(0xF03EB)
     readonly property string plus:        g(0xF0415)
-    readonly property string restore:     g(0xF099B)
-    readonly property string move:        g(0xF01BE)   // cursor-move
-    readonly property string resize:      g(0xF045D)   // resize-bottom-right
-    readonly property string gridEdit:    g(0xF1947)   // view-dashboard-edit
-    // processes card (DashProcs.qml)
-    readonly property string processes:   g(0xF0279)   // format-list-bulleted
-    readonly property string dotsVertical: g(0xF01D9)
-    readonly property string skull:       g(0xF068C)
-    readonly property string stop:        g(0xF04DB)
-    readonly property string magnify:     g(0xF0349)
-    readonly property string menuUp:      g(0xF0360)
-    readonly property string menuDown:    g(0xF035D)
-    readonly property string terminal:    g(0xF018D)   // console
-    readonly property string closeCircle: g(0xF0159)
-    // stage + to-dos (DashStage.qml, DashTodo.qml)
+    // sidebar stage + to-dos (SidePanel.qml, DashTodo.qml)
     readonly property string todo:          g(0xF0756)   // format-list-checks
     readonly property string checkboxBlank: g(0xF0131)   // checkbox-blank-outline
     readonly property string checkboxDone:  g(0xF0135)   // checkbox-marked-outline

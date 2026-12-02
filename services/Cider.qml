@@ -82,14 +82,32 @@ Singleton {
         return art?.url ? art.url.replace("{w}", size).replace("{h}", size).replace("{f}", "jpg") : "";
     }
 
-    // cb(ok, songs) — stale responses (superseded by a newer search) are dropped
+    // cb(ok, results) — songs and albums (best-matching albums first);
+    // stale responses (superseded by a newer search) are dropped
     function search(term, cb) {
         const seq = ++root.searchSeq;
-        const path = `/v1/catalog/${root.storefront}/search?term=${encodeURIComponent(term)}&types=songs&limit=20`;
+        const path = `/v1/catalog/${root.storefront}/search?term=${encodeURIComponent(term)}&types=songs,albums&limit=15`;
         amapi(path, (ok, data) => {
             if (seq !== root.searchSeq) return;
-            const items = (data?.results ?? data?.data?.results)?.songs?.data ?? [];
-            cb(ok, items.map(s => ({
+            const res = data?.results ?? data?.data?.results;
+            const albums = (res?.albums?.data ?? []).map(a => ({
+                kind: "album",
+                id: String(a.id),
+                title: a.attributes?.name ?? "",
+                artist: a.attributes?.artistName ?? "",
+                year: (a.attributes?.releaseDate ?? "").slice(0, 4),
+                tracks: a.attributes?.trackCount ?? 0,
+                explicit: a.attributes?.contentRating === "explicit",
+                artwork: artworkUrl(a.attributes?.artwork, 96)
+            }));
+            // up to 4 albums that match by title or artist go above the songs, the rest below
+            const q = term.toLowerCase().trim();
+            const matches = a => { const t = a.title.toLowerCase(), ar = a.artist.toLowerCase();
+                                   return t.includes(q) || q.includes(t) || ar.includes(q) || q.includes(ar); };
+            const hit = albums.filter(matches).slice(0, 4);
+            const rest = albums.filter(a => !hit.includes(a));
+            const items = res?.songs?.data ?? [];
+            cb(ok, hit.concat(items.map(s => ({
                 kind: "song",
                 id: String(s.id),
                 title: s.attributes?.name ?? "",
@@ -98,7 +116,7 @@ Singleton {
                 explicit: s.attributes?.contentRating === "explicit",
                 duration: s.attributes?.durationInMillis ?? 0,
                 artwork: artworkUrl(s.attributes?.artwork, 96)
-            })));
+            })), rest));
         });
     }
 
@@ -109,8 +127,9 @@ Singleton {
         Quickshell.execDetached(["notify-send", "-a", "Cider", "Cider", `${what} failed: ${why}`]);
     }
 
-    function play(id) {
-        request("POST", "/playback/play-item", { type: "songs", id: String(id) },
+    // type: "songs" | "albums" (an album plays from its first track)
+    function play(id, type) {
+        request("POST", "/playback/play-item", { type: type ?? "songs", id: String(id) },
                 (ok, json, status) => { if (!ok) notifyFailure("Play", status); });
     }
 

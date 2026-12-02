@@ -4,13 +4,13 @@ import Quickshell
 import Quickshell.Io
 import qs.common
 
-// Unread Gmail (INBOX) of one or more accounts through ~/.local/bin/qs-gmail, shared by the full Gmail view
-// (DashGmail.qml) and the minimal card (DashMiniGmail.qml) so there is only one poller.
+// Unread Gmail (INBOX) of one or more accounts through ~/.local/bin/qs-gmail, shown in the
+// sidebar (counter + DashGmail.qml), one poller for both.
 // qs-gmail uses IMAP with an app password, read-only (BODY.PEEK, nothing gets marked
 // read). Credentials: GNOME keyring (service qs-gmail account gmail, secret
 // "address:app-password") or ~/.config/quickshell/gmail.json (chmod 600).
-// Polls every 2 min while the widgets workspace is shown, and on showing it when the
-// last fetch is older than 60s.
+// Polls every 2 min while the sidebar is open, and on opening it when the last fetch
+// is older than 60s.
 Singleton {
     id: root
 
@@ -157,17 +157,17 @@ Singleton {
 
     Component.onCompleted: refresh()
 
-    // every 2 minutes while the widgets workspace is shown
+    // every 2 minutes while the sidebar is open
     Timer {
         interval: 120000
         repeat: true
-        running: Globals.widgetsVisible
+        running: Globals.sidebarOpen
         onTriggered: root.refresh()
     }
     Connections {
         target: Globals
-        function onDashboardOpenChanged() {
-            if (Globals.widgetsVisible && Date.now() - root.lastFetch > 60000) root.refresh();
+        function onSidebarOpenChanged() {
+            if (Globals.sidebarOpen && Date.now() - root.lastFetch > 60000) root.refresh();
         }
     }
 }

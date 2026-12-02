@@ -34,7 +34,7 @@ Singleton {
 
     readonly property bool connected: status === "ok"
     readonly property bool needsSetup: status === "offline" || status === "no-token" || status === "unauthorized"
-    readonly property bool active: Globals.widgetsVisible && DashState.mode === "todo"
+    readonly property bool active: Globals.sidebarOpen && DashState.mode === "todo"
 
     function parse(text) {
         const t = (text ?? "").trim();
@@ -170,12 +170,12 @@ Singleton {
 
     // ---------------------------------------------------------------- open
     function openInLogseq() {
-        Globals.dashboardRequest("close");      // Logseq shows up on a normal workspace
+        Globals.sidebarOpen = false;
         if (url !== "") Quickshell.execDetached(["xdg-open", url]);
         else Quickshell.execDetached(["gtk-launch", "logseq"]);
     }
     function startLogseq() {
-        Globals.dashboardRequest("close");
+        Globals.sidebarOpen = false;
         Quickshell.execDetached(["gtk-launch", "logseq"]);
     }
 }

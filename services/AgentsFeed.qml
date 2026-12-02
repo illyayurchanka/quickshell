@@ -5,9 +5,8 @@ import Quickshell.Io
 import Quickshell.Hyprland
 import qs.common
 
-// Running Claude Code sessions from ~/.local/bin/qs-agents (read-only), shared by the full
-// Agents view (DashAgents.qml) and the minimal card (DashMiniAgents.qml): one poller,
-// every 2s while the widgets workspace is shown.
+// Running Claude Code sessions from ~/.local/bin/qs-agents (read-only), shown in the
+// sidebar (counter + DashAgents.qml): one poller, every 2s while the sidebar is open.
 Singleton {
     id: root
 
@@ -57,7 +56,7 @@ Singleton {
     Timer {
         interval: 2000
         repeat: true
-        running: Globals.widgetsVisible
+        running: Globals.sidebarOpen
         triggeredOnStart: true
         onTriggered: root.poll()
     }

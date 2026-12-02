@@ -5,7 +5,6 @@ import Quickshell.Io
 import qs.common
 import qs.modules.bar
 import qs.modules.chess
-import qs.modules.dashboard
 import qs.modules.launcher
 import qs.modules.notifications
 import qs.modules.osd
@@ -26,12 +25,11 @@ ShellRoot {
     Launcher {}
     SettingsPanel {}
     SidePanel {}
-    Dashboard {}
     Screenshot {}   // region picker for ~/.local/bin/qs-screenshot
     ChessBoard {}
 
     // notification daemon (Notifs singleton) + popups; created at startup so it runs
-    // for the whole session, also while the dashboard is closed
+    // for the whole session, also while the sidebar is closed
     Toasts {}
     Osd {}          // volume / mic / brightness / keyboard layout popups (qs ipc call osd ...)
     Component.onCompleted: Notifs.count

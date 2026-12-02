@@ -14,7 +14,7 @@ DashCard {
     Timer {
         interval: 30000
         repeat: true
-        running: Globals.widgetsVisible
+        running: Globals.sidebarOpen
         triggeredOnStart: true
         onTriggered: root.nowMs = Date.now()
     }
@@ -96,10 +96,10 @@ DashCard {
             notif: modelData
             nowMs: root.nowMs
             bodyLines: 4
-            // jumping to the app's window leaves the widgets workspace by itself; if no
-            // window was found but the app handled the action, go back to the last workspace
+            // jumping to the app's window; if no window was found but the app handled the
+            // action, close the sidebar
             onClicked: Notifs.activate(modelData, (focused, hadAction) => {
-                if (!focused && hadAction) Globals.dashboardRequest("close");
+                if (!focused && hadAction) Globals.sidebarOpen = false;
             })
             onCloseClicked: Notifs.dismiss(modelData)
         }

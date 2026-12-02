@@ -16,6 +16,12 @@ Scope {
         function toggle(): void { Globals.launcherOpen = !Globals.launcherOpen }
         function open(): void { Globals.launcherOpen = true }
         function close(): void { Globals.launcherOpen = false }
+        // open straight into clipboard history (again: close)
+        function clipboard(): void {
+            if (Globals.launcherOpen && win.clipMode) { Globals.launcherOpen = false; return; }
+            Globals.launcherOpen = true;
+            win.toggled = "clip";
+        }
     }
 
     PanelWindow {
@@ -31,28 +37,31 @@ Scope {
         WlrLayershell.namespace: "qs-launcher"
         WlrLayershell.keyboardFocus: Globals.launcherOpen ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
 
-        onVisibleChanged: if (visible) { musicToggle = false; search.text = ""; list.currentIndex = 0; search.forceActiveFocus() }
+        onVisibleChanged: if (visible) { toggled = ""; search.text = ""; list.currentIndex = 0; search.forceActiveFocus() }
 
         // ── modes ────────────────────────────────────────────────
-        // Music mode: "m <query>" / "♪<query>" prefix, or Tab to toggle.
-        property bool musicToggle: false
-        readonly property var musicPrefix: search.text.match(/^(?:m\s+|♪\s*)/)
-        readonly property bool musicMode: musicToggle || musicPrefix !== null
-        readonly property string musicQuery: musicMode
-            ? search.text.slice(musicPrefix ? musicPrefix[0].length : 0).trim() : ""
+        // apps (default) · music: "m <query>" / "♪<query>" · clipboard: "c <query>";
+        // Tab cycles apps → music → clipboard (Shift+Tab backwards).
+        readonly property var modeOrder: ["apps", "music", "clip"]
+        property string toggled: ""          // mode picked with Tab / IPC, "" = apps
+        readonly property var prefix: search.text.match(/^(?:m\s+|♪\s*|c\s+)/)
+        readonly property string mode: prefix ? (prefix[0].startsWith("c") ? "clip" : "music")
+                                              : (toggled || "apps")
+        readonly property bool musicMode: mode === "music"
+        readonly property bool clipMode: mode === "clip"
+        readonly property string query: search.text.slice(prefix ? prefix[0].length : 0).trim()
+        readonly property string musicQuery: musicMode ? query : ""
 
-        function toggleMode() {
-            if (musicPrefix) {
-                search.text = search.text.slice(musicPrefix[0].length);
-                musicToggle = false;
-            } else {
-                musicToggle = !musicToggle;
-            }
+        function toggleMode(back) {
+            const i = modeOrder.indexOf(mode);
+            const next = modeOrder[(i + (back ? modeOrder.length - 1 : 1)) % modeOrder.length];
+            if (prefix) search.text = search.text.slice(prefix[0].length);
+            toggled = next === "apps" ? "" : next;
             list.currentIndex = 0;
         }
 
         readonly property var appResults: {
-            if (musicMode) return [];
+            if (mode !== "apps") return [];
             const q = search.text.trim().toLowerCase();
             const apps = DesktopEntries.applications.values.filter(a => !a.noDisplay);
             if (!q) return apps.slice().sort((a, b) => a.name.localeCompare(b.name));
@@ -137,13 +146,51 @@ Scope {
                 if (searching)
                     out.push({ kind: "status", glyph: "󰝲", title: "Searching Apple Music…", sub: "" });
                 else if (songsQuery === musicQuery && !songs.length && st === "ok")
-                    out.push({ kind: "status", glyph: "", title: `No songs found for “${musicQuery}”`, sub: "" });
+                    out.push({ kind: "status", glyph: "", title: `Nothing found for “${musicQuery}”`, sub: "" });
                 for (const s of songs) out.push(s);
             }
             return out;
         }
 
-        readonly property var results: musicMode ? musicResults : appResults
+        // ── clipboard (cliphist) ─────────────────────────────────
+        onClipModeChanged: if (clipMode) Clipboard.refresh()
+
+        readonly property var clipResults: {
+            if (!Clipboard.available)
+                return [{ kind: "hint", glyph: "󰅍", title: "cliphist is not installed",
+                          sub: "Install it and start `wl-paste --watch cliphist store`" }];
+            const q = query.toLowerCase();
+            const out = [];
+            for (const e of Clipboard.entries) {
+                const hay = e.image ? `image ${e.fmt} ${e.dims}` : e.text.toLowerCase();
+                if (q && !hay.includes(q)) continue;
+                out.push({
+                    kind: "clip", entry: e, thumb: e.thumb,
+                    glyph: e.image ? "󰋩" : "󰅍",
+                    title: e.image ? `Image  ${e.dims}` : e.text.replace(/\s+/g, " ").trim(),
+                    sub: e.image ? `${e.fmt.toUpperCase()} · ${e.size}` : ""
+                });
+            }
+            if (!out.length)
+                out.push({ kind: "status", glyph: "󰅍",
+                           title: !Clipboard.loaded ? "Loading clipboard…"
+                                : q ? `Nothing in the clipboard matches “${query}”` : "Clipboard history is empty", sub: "" });
+            else if (!q)
+                out.push({ kind: "wipe", glyph: "󰆴", title: "Clear clipboard history",
+                           sub: `Removes all ${Clipboard.entries.length} entries` });
+            return out;
+        }
+
+        readonly property var results: musicMode ? musicResults : clipMode ? clipResults : appResults
+
+        // Shift+Delete in clipboard mode: drop the selected entry, keep the selection in place
+        function removeCurrent() {
+            const item = results[list.currentIndex];
+            if (item?.kind !== "clip") return;
+            const i = list.currentIndex;
+            Clipboard.remove(item.entry);
+            list.currentIndex = Math.min(i, results.length - 1);
+        }
 
         function launch(entry) {
             if (!entry) return;
@@ -155,11 +202,14 @@ Scope {
             if (!item) return;
             switch (item.kind) {
             case "song": Cider.play(item.id); break;
+            case "album": Cider.play(item.id, "albums"); break;
             case "cmd": Cider.command(item.cmd); break;
             case "hint":
                 if (item.action !== "launch") return;
                 Cider.launch();
                 break;
+            case "clip": Clipboard.copy(item.entry); break;
+            case "wipe": Clipboard.wipe(); return;    // stays open (now empty)
             case "status": return;
             default: launch(item); return;     // DesktopEntry
             }
@@ -196,7 +246,7 @@ Scope {
                     implicitHeight: 40
                     radius: Theme.radius
                     color: Theme.glassInner
-                    border.color: search.activeFocus ? Qt.alpha(win.musicMode ? Theme.accent : Theme.primary, 0.8) : Theme.glassInnerBorder
+                    border.color: search.activeFocus ? Qt.alpha(win.mode !== "apps" ? Theme.accent : Theme.primary, 0.8) : Theme.glassInnerBorder
 
                     RowLayout {
                         anchors.fill: parent
@@ -204,8 +254,8 @@ Scope {
                         anchors.rightMargin: 8
                         spacing: 10
                         Text {
-                            text: win.musicMode ? "󰝚" : ""
-                            color: win.musicMode ? Theme.accent : Theme.primary
+                            text: win.musicMode ? "󰝚" : win.clipMode ? "󰅍" : ""
+                            color: win.mode !== "apps" ? Theme.accent : Theme.primary
                             font.family: Theme.iconFont
                             font.pixelSize: 15
                         }
@@ -222,7 +272,8 @@ Scope {
                             Text {
                                 visible: !search.text
                                 text: win.musicMode ? "Search Apple Music…  (or next, pause, prev)"
-                                                    : "Search applications…  (m ␣ or Tab: Apple Music)"
+                                    : win.clipMode ? "Search clipboard…  (Enter copy · Shift+Del remove)"
+                                    : "Search applications…  (Tab: music, clipboard)"
                                 color: Theme.fgDim
                                 font: search.font
                             }
@@ -230,15 +281,19 @@ Scope {
                             Keys.onPressed: event => {
                                 switch (event.key) {
                                 case Qt.Key_Escape: Globals.launcherOpen = false; break;
-                                case Qt.Key_Tab:
-                                case Qt.Key_Backtab: win.toggleMode(); break;
+                                case Qt.Key_Tab: win.toggleMode(false); break;
+                                case Qt.Key_Backtab: win.toggleMode(true); break;
+                                case Qt.Key_Delete:
+                                    if (!(win.clipMode && (event.modifiers & Qt.ShiftModifier))) return;
+                                    win.removeCurrent();
+                                    break;
                                 case Qt.Key_Down: list.incrementCurrentIndex(); break;
                                 case Qt.Key_Up: list.decrementCurrentIndex(); break;
                                 case Qt.Key_Return:
                                 case Qt.Key_Enter: win.activate(win.results[list.currentIndex]); break;
                                 case Qt.Key_Backspace:
-                                    // Backspace on an empty field leaves Tab-toggled music mode
-                                    if (!search.text && win.musicToggle) { win.musicToggle = false; break; }
+                                    // Backspace on an empty field leaves a Tab-toggled mode
+                                    if (!search.text && win.toggled) { win.toggled = ""; break; }
                                     return;
                                 default:
                                     // Ctrl+N / Ctrl+P, Ctrl+J / Ctrl+K
@@ -252,7 +307,7 @@ Scope {
                             }
                         }
                         Rectangle {
-                            visible: win.musicMode
+                            visible: win.mode !== "apps"
                             implicitWidth: modeLabel.implicitWidth + 14
                             implicitHeight: 24
                             radius: Theme.radius
@@ -260,7 +315,7 @@ Scope {
                             Text {
                                 id: modeLabel
                                 anchors.centerIn: parent
-                                text: "Apple Music"
+                                text: win.musicMode ? "Apple Music" : "Clipboard"
                                 color: Theme.fg
                                 font.family: Theme.font
                                 font.pixelSize: 11
@@ -285,7 +340,9 @@ Scope {
                         required property int index
                         readonly property string kind: modelData.kind ?? "app"
                         readonly property bool isApp: kind === "app"
-                        readonly property bool isSong: kind === "song"
+                        readonly property bool isSong: kind === "song" || kind === "album"
+                        readonly property bool isAlbum: kind === "album"
+                        readonly property bool hasArt: isSong || (row.modelData.thumb ?? "") !== ""
                         width: list.width
                         height: 44
                         radius: Theme.radius
@@ -309,14 +366,14 @@ Scope {
                                     source: row.isApp ? Quickshell.iconPath(row.modelData.icon, "application-x-executable") : ""
                                 }
                                 ClippingRectangle {
-                                    visible: row.isSong
+                                    visible: row.hasArt
                                     anchors.fill: parent
                                     radius: Theme.radius
                                     color: Theme.bgAlt
                                     Text {
                                         anchors.centerIn: parent
                                         visible: art.status !== Image.Ready
-                                        text: "󰎇"
+                                        text: row.isAlbum ? "󰀥" : row.isSong ? "󰎇" : "󰋩"
                                         color: Theme.fgDim
                                         font.family: Theme.iconFont
                                         font.pixelSize: 16
@@ -324,7 +381,7 @@ Scope {
                                     Image {
                                         id: art
                                         anchors.fill: parent
-                                        source: row.isSong ? row.modelData.artwork : ""
+                                        source: row.isSong ? row.modelData.artwork : (row.modelData.thumb ?? "")
                                         sourceSize.width: 96
                                         sourceSize.height: 96
                                         fillMode: Image.PreserveAspectCrop
@@ -333,11 +390,12 @@ Scope {
                                     }
                                 }
                                 Text {
-                                    visible: !row.isApp && !row.isSong
+                                    visible: !row.isApp && !row.hasArt
                                     anchors.centerIn: parent
                                     text: row.modelData.glyph ?? ""
                                     color: row.kind === "hint" ? Theme.warn
-                                         : row.kind === "cmd" ? Theme.accent : Theme.fgDim
+                                         : row.kind === "cmd" ? Theme.accent
+                                         : row.kind === "wipe" ? Theme.error : Theme.fgDim
                                     font.family: Theme.iconFont
                                     font.pixelSize: 18
                                 }
@@ -357,6 +415,8 @@ Scope {
                                     Layout.fillWidth: true
                                     visible: text !== ""
                                     text: row.isApp ? (row.modelData.genericName || row.modelData.comment || "")
+                                        : row.isAlbum ? ["Album", row.modelData.artist, row.modelData.year,
+                                                         row.modelData.tracks ? `${row.modelData.tracks} tracks` : ""].filter(x => x).join("  ·  ")
                                         : row.isSong ? [row.modelData.artist, row.modelData.album].filter(x => x).join("  ·  ")
                                         : (row.modelData.sub ?? "")
                                     color: Theme.fgDim
