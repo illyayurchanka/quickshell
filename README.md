@@ -1,7 +1,7 @@
 # Quickshell config
 
-Desktop shell for Hyprland: bar, control panel, widgets workspace, launcher, notifications,
-OSD, screenshot picker. Started with `qs` (Hyprland `exec-once`); edits reload live.
+Desktop shell for Hyprland: bar, side panel, control panel, notifications, OSD (volume /
+brightness / keyboard layout), launcher, screenshot picker, wallpaper. Started with `qs` (Hyprland `exec-once`); edits reload live.
 
 ## Layout
 
@@ -9,17 +9,16 @@ OSD, screenshot picker. Started with `qs` (Hyprland `exec-once`); edits reload l
 shell.qml                 root: creates every module
 common/                   shared, imported as `qs.common`
   Theme, Icons, Glass     look: colours, Nerd Font glyphs, the "liquid glass" surface
-  Globals, DashState      app-wide state (open panels, dashboard mode)
+  Globals, DashState      app-wide state (open panels, side panel mode)
   AppFocus                jump to an app's window
 services/                 data singletons, `qs.services`
   GmailFeed, AgentsFeed, LogseqTodo, Cider, Notifs (notification daemon)
 modules/<feature>/        one folder per UI piece, `qs.modules.<feature>`
-  bar/ settings/ dashboard/ launcher/ notifications/ osd/ screenshot/ chess/ wallpaper/
-  settings/parts/         control-panel building blocks (rows, sliders, coin, globe, ...)
+  bar/ sidepanel/ settings/ notifications/ osd/ launcher/ screenshot/ wallpaper/
+  settings/parts/         control-panel building blocks (labels, icons, coin, globe)
 scripts/                  helpers the shell runs (symlinked into ~/.local/bin)
-  qs-gmail qs-agents qs-logseq qs-procs qs-screenshot
-assets/                   images, ASCII animations, cava config
-widgets-layout.json       widgets-workspace grid (edited from the dashboard's edit mode)
+  qs-gmail qs-agents qs-logseq qs-screenshot
+assets/                   images, ASCII animation
 ```
 
 Paths inside the project are resolved with `Quickshell.shellPath("assets/...")`, so files can
@@ -30,8 +29,8 @@ Not in git (see `.gitignore`): `cider-token`, `logseq-token`, `gmail.json`.
 ## IPC
 
 `qs ipc show` lists everything. Main targets: `settings` (open / close / toggle /
-openPage wifi|bt|audio), `dashboard`, `launcher`, `bar`, `osd`, `notifications`,
-`screenshot`, `chessboard`.
+openPage wifi|bt|audio), `sidepanel`, `launcher`, `bar`, `osd`, `notifications`,
+`screenshot`.
 
 ## Gmail accounts
 

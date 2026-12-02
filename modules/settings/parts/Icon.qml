@@ -9,7 +9,6 @@ import Quickshell.Networking
 import Quickshell.Bluetooth
 import Quickshell.Services.UPower
 import Quickshell.Services.Pipewire
-import "../../../assets/ascii-cat.js" as AsciiCat
 import qs.common
 
 Text {

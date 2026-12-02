@@ -28,7 +28,6 @@ Singleton {
     readonly property string disk:        g(0xF02CA)
     readonly property string uptime:      g(0xF0996)
     readonly property string workspaces:  g(0xF11D9)
-    readonly property string widgets:     g(0xF072C)
     readonly property string tray:        g(0xF1294)
     readonly property string app:         g(0xF08C6)
     readonly property string volume:      g(0xF057E)

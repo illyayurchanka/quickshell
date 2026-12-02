@@ -53,9 +53,9 @@ Singleton {
         return out;
     }
 
-    // never "jump" to our own widgets window
+    // never "jump" to our own windows
     function eligible(c) {
-        return c.mapped !== false && c.title !== "qs-widgets" && c.class !== "org.quickshell"
+        return c.mapped !== false && c.class !== "org.quickshell"
             && (c.workspace?.id ?? 0) !== 0;
     }
 

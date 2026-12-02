@@ -43,7 +43,7 @@ Singleton {
     readonly property color panelFill:        "#121018"
 
     // ---- control center: liquid glass + spacecraft HUD (SettingsBody.qml) ----
-    // Same glass language as the widgets hub: a translucent body (alpha above Hyprland's
+    // Same glass language as the side panel: a translucent body (alpha above Hyprland's
     // 0.35 blur threshold, so the desktop behind is blurred), thin white rims and
     // hairlines, and the lime accent kept for instrument values only. Magenta / cyan are
     // reserved for warnings and the few HUD details.

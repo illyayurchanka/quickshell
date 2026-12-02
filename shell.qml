@@ -4,7 +4,6 @@ import Quickshell
 import Quickshell.Io
 import qs.common
 import qs.modules.bar
-import qs.modules.chess
 import qs.modules.launcher
 import qs.modules.notifications
 import qs.modules.osd
@@ -26,7 +25,6 @@ ShellRoot {
     SettingsPanel {}
     SidePanel {}
     Screenshot {}   // region picker for ~/.local/bin/qs-screenshot
-    ChessBoard {}
 
     // notification daemon (Notifs singleton) + popups; created at startup so it runs
     // for the whole session, also while the sidebar is closed
